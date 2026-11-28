@@ -17504,11 +17504,12 @@ const _ss29_0 = function _ss_outside(runtime,ss_isSs,soundscript) {return ((modu
   }
   return [...names].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, view]) => (view ? { name, view } : { name }));
 });};
-const _ss30_0 = function _ss_check(ss_moduleCells,soundscript,ss_outside,ss_memo) {return ((module) => {
-  // one check of the module; a cell that does not parse is checked as a stand-in (soundscript.checkCells)
+const _ss30_0 = function _ss_check(ss_moduleCells,soundscript,ss_outside,ss_memo) {return ((module, wrapMemo = (m) => m) => {
+  // one check of the module; a cell that does not parse is checked as a stand-in (soundscript.checkCells).
+  // wrapMemo: given the memo, gives the one the check uses (the inspector counts its hits so)
   const cells = ss_moduleCells(module);
   const texts = cells.map((c) => c.text);
-  const { result } = soundscript.checkCells(texts, true, ss_outside(module), ss_memo(module, texts));
+  const { result } = soundscript.checkCells(texts, true, ss_outside(module), wrapMemo(ss_memo(module, texts)));
   return { cells, source: cells.map((c) => c.text).join("\n\n"), result, states: soundscript.cellStates(result) };
 });};
 const _ss31_0 = function _ss_context(soundscript,ss_outside,ss_memo,ss_runtimeModule,ss_moduleName) {return ((texts, module) => {
@@ -17912,16 +17913,62 @@ const _ss38_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
 
   // the checker's value type of each cell of a module, checked again only when one of its definitions changes
   const typeCache = new WeakMap();
+  // typeStats: per module name, the memo's use in the last check made for types (found: entries the memo gave,
+  // asked: cells it was asked for, kept: entries the check gave back)
+  const typeStats = new Map();
+  const defsOf = (module) => { const defs = []; for (const v of module._scope.values()) if (isSs(v)) defs.push(v._definition); return defs; };
+  const cachedTypes = (module, defs) => {
+    const hit = typeCache.get(module);
+    return hit && hit.defs.length === defs.length && hit.defs.every((d, i) => d === defs[i]) ? hit.types : null;
+  };
   const typesOf = (module) => {
     if (!module) return new Map();
-    const defs = [];
-    for (const v of runtime._variables) if (v._module === module && isSs(v)) defs.push(v._definition);
-    const hit = typeCache.get(module);
-    if (hit && hit.defs.length === defs.length && hit.defs.every((d, i) => d === defs[i])) return hit.types;
+    const defs = defsOf(module);
+    const hit = cachedTypes(module, defs);
+    if (hit) return hit;
     let types = new Map();
-    try { types = new Map(ss_check(module).result.cells.map((c) => [c.name, c.value])); } catch {}
+    const stat = { found: 0, asked: 0, kept: 0 };
+    const count = (m) => m && { find: (n) => { stat.asked++; const e = m.find(n); if (e) stat.found++; return e; }, keep: (es) => { stat.kept = [...es].length; return m.keep(es); } };
+    try { types = new Map(ss_check(module, count).result.cells.map((c) => [c.name, c.value])); } catch {}
+    typeStats.set(ss_moduleName(module), stat);
     typeCache.set(module, { defs, types });
     return types;
+  };
+  // inspect does not check a module while the page draws: with no types yet it gives null (the normal Inspector
+  // draws the value) and the module waits; the waiting modules are checked one per animation frame, those with a
+  // cell in view first, and their cells are drawn again, as many as fit in 8 ms of a frame
+  const waiting = new Map();
+  let draining = false;
+  const frame = () => new Promise((r) => window.requestAnimationFrame(r));
+  const inView = (node) => { if (!node?.isConnected) return false; const b = node.getBoundingClientRect(); return b.bottom > 0 && b.top < window.innerHeight && b.width > 0; };
+  const drain = async () => {
+    while (waiting.size) {
+      await frame();
+      const all = [...waiting];
+      const [module, redraws] = all.find(([, r]) => [...r.keys()].some(inView)) ?? all[0];
+      waiting.delete(module);
+      typesOf(module);
+      tested.delete(module);
+      let t0 = performance.now();
+      for (const redraw of redraws.values()) { if (performance.now() - t0 > 8) { await frame(); t0 = performance.now(); } redraw(); }
+    }
+    draining = false;
+  };
+  // the cache test reads every definition of the module, so it is made once per module in a task: a redraw of all
+  // the cells of a module is one test, not one per cell
+  const tested = new Map();
+  const testedTypes = (module) => {
+    if (!tested.size) Promise.resolve().then(() => tested.clear());
+    if (!tested.has(module)) tested.set(module, cachedTypes(module, defsOf(module)));
+    return tested.get(module);
+  };
+  const typesLater = (module, node, redraw) => {
+    const types = module ? testedTypes(module) : new Map();
+    if (types || !redraw) return types ?? typesOf(module);
+    if (!waiting.has(module)) waiting.set(module, new Map());
+    waiting.get(module).set(node ?? redraw, redraw);
+    if (!draining) { draining = true; drain(); }
+    return null;
   };
 
   // How the visualizer shows a value: only the kinds the normal Inspector cannot read are drawn here, as
@@ -17939,7 +17986,7 @@ const _ss38_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     if (text.startsWith("ƒ")) { kw.textContent = "ƒ"; el.append(kw, text.slice(1)); } else el.append(text);
     return el;
   };
-  const inspect = (variable, value, root, { pending = false } = {}) => {
+  const inspect = (variable, value, root, { pending = false, redraw = null } = {}) => {
     if (!isSs(variable) || typeof variable._name !== "string") return null;
     const key = keyOf(variable._name);
     // a type cell has no value, so it is drawn while pending; every other cell waits for its value
@@ -17960,7 +18007,7 @@ const _ss38_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
       const text = sourceOf(variable);
       return text === null ? null : line(key, text.replace(/^[\s\S]*?\btype\s+[\w$]+(?:<[^=]*>)?\s*=\s*/, "").replace(/;\s*$/, ""));
     }
-    const type = typesOf(variable._module).get(key);
+    const type = typesLater(variable._module, root, redraw)?.get(key);
     if (!type) return null;
     if (soundscript.compiledKind(def)?.kind === "events") return line(key, `events Events<${type}>`);
     if (type === "Elem" && value && typeof value === "object" && "tag" in value) {
@@ -18051,6 +18098,7 @@ const _ss38_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     complete,
     header,
     inspect,
+    typeStats,
     apply,
     faults,
     recompile,
@@ -30972,6 +31020,7 @@ const _ipx6cz = function _auto_attach(keepalive,editorModule,syncers,editors,cel
         div.after(editor);
         restore?.();
       }
+      editor.placed?.();
       placed.add(variable);
     });
   }
@@ -31033,7 +31082,7 @@ lookupVariable(
   editorModule
 )
 )};
-const _1p2yypw = function _cellEditor(cloneViaSandbox,editorTemplate,shellTemplate,createCell,findCell,dragReorder,pinOnCreate,getOption,Event,setOption,languageChoice){return(
+const _1p2yypw = function _cellEditor(cloneViaSandbox,editorTemplate,shellTemplate,createCell,findCell,dragReorder,pinOnCreate,getOption,Event,setOption,languageChoice,lazyShells){return(
 (variable, {
     pinned = undefined
 } = {}) => {
@@ -31097,7 +31146,19 @@ const _1p2yypw = function _cellEditor(cloneViaSandbox,editorTemplate,shellTempla
                 bodyEl.style.display = open ? 'block' : 'none';
         }
     };
-    shellDispose = cloneViaSandbox(shellTemplate, name => {
+    // the shell (hotbar, add, drag) is made when the cell comes within a pane's height of its pane's view, or on
+    // mount(); a page of a thousand cells does not make a thousand shells at load. Until then the host keeps the
+    // height of the last shell made, so the cells below do not move when it is made
+    let mounted = false;
+    const mount = () => {
+        if (mounted)
+            return;
+        mounted = true;
+        lazyShells.forget(host);
+        host.style.minHeight = '';
+        shellDispose = cloneViaSandbox(shellTemplate, shellObserver);
+    };
+    const shellObserver = name => {
         if (name === 'hotbar_shell') {
             return {
                 fulfilled: element => {
@@ -31139,6 +31200,7 @@ const _1p2yypw = function _cellEditor(cloneViaSandbox,editorTemplate,shellTempla
                     }
                     if (body)
                         syncOpen();
+                    lazyShells.measured(element);
                 }
             };
         }
@@ -31175,8 +31237,11 @@ const _1p2yypw = function _cellEditor(cloneViaSandbox,editorTemplate,shellTempla
             };
         }
         return {};
-    });
+    };
+    host.mount = mount;
+    host.placed = () => { if (!mounted) lazyShells.watch(host, mount); };
     host.dispose = () => {
+        lazyShells.forget(host);
         closeHeavy();
         if (shellDispose) {
             shellDispose();
@@ -31186,6 +31251,52 @@ const _1p2yypw = function _cellEditor(cloneViaSandbox,editorTemplate,shellTempla
     return host;
 }
 )};
+const _lzshl1 = function _lazyShells(invalidation){
+  // where each editor host waits for its shell: one IntersectionObserver per scroll container (a lopepage pane), with
+  // a margin of one container height, so a shell is made before its cell scrolls into view
+  const observers = new Map(), rootOf = new WeakMap(), mounts = new WeakMap();
+  let height = '';
+  const scrollRoot = (el) => {
+    const parent = el.parentElement;
+    if (!parent) return null;
+    if (rootOf.has(parent)) return rootOf.get(parent);
+    let root = null;
+    for (let a = parent; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+      const o = getComputedStyle(a).overflowY;
+      if (o === 'auto' || o === 'scroll') { root = a; break; }
+    }
+    rootOf.set(parent, root);
+    return root;
+  };
+  const observerFor = (root) => {
+    if (!observers.has(root)) observers.set(root, new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) mounts.get(e.target)?.mount();
+    }, { root, rootMargin: '100% 0px' }));
+    return observers.get(root);
+  };
+  invalidation.then(() => { for (const io of observers.values()) io.disconnect(); });
+  return {
+    watch(host, mount) {
+      if (!host.isConnected) return;
+      const io = observerFor(scrollRoot(host)), had = mounts.get(host);
+      if (had?.io === io) return;
+      had?.io.unobserve(host);
+      mounts.set(host, { mount, io });
+      if (height && !host.style.minHeight) host.style.minHeight = height;
+      io.observe(host);
+    },
+    forget(host) {
+      const had = mounts.get(host);
+      if (had) { had.io.unobserve(host); mounts.delete(host); }
+    },
+    // the height a host keeps before its shell is made: that of the first closed shell
+    measured(element) {
+      if (height || element.querySelector('.cell-editor-body')?.style.display === 'block') return;
+      const h = element.getBoundingClientRect().height;
+      if (h > 0) height = `${h}px`;
+    }
+  };
+};
 const _x5ixji = function _hotbar_shell($0,Event,htl,edit)
 {
   const toggle = () => {
@@ -33781,7 +33892,8 @@ export default function define(runtime, observer) {
   $def("_1oaz8r1", "attachContextManu", ["Generators","viewof attachContextManu"], _1oaz8r1);  
   $def("_16ks4jz", null, ["md"], _16ks4jz);  
   $def("_199ztvl", "hotbarTemplate", ["lookupVariable","editorModule"], _199ztvl);  
-  $def("_1p2yypw", "cellEditor", ["cloneViaSandbox","editorTemplate","shellTemplate","createCell","findCell","dragReorder","pinOnCreate","getOption","Event","setOption","languageChoice"], _1p2yypw);  
+  $def("_1p2yypw", "cellEditor", ["cloneViaSandbox","editorTemplate","shellTemplate","createCell","findCell","dragReorder","pinOnCreate","getOption","Event","setOption","languageChoice","lazyShells"], _1p2yypw);
+  $def("_lzshl1", "lazyShells", ["invalidation"], _lzshl1);  
   $def("_x5ixji", "hotbar_shell", ["viewof edit","Event","htl","edit"], _x5ixji);  
   $def("_1ed5zb9", "editor_panel", ["viewof editedCell","htl","toolbar","nav","reversibleAttach","combine","code_editor"], _1ed5zb9);  
   $def("_yk7udl", "shellTemplate", ["viewof editedCell","editedCell","selectVariable","viewof edit","edit","hotbar_shell","lookupVariable","editorModule"], _yk7udl);  
@@ -55308,7 +55420,8 @@ const _v2cnode = function _vizCellNode(vizVariable,vizInspector,vizDetachNodes,d
     const show = (value, ...rest) => {
       let el = null;
       const lang = languageOf([vizVariable]);
-      if (lang?.inspect) { try { el = lang.inspect(vizVariable, value, node) ?? null; } catch (e) { console.error(e); } }
+      // redraw: the language may draw the value again later (when the types it needs are ready)
+      if (lang?.inspect) { try { el = lang.inspect(vizVariable, value, node, { redraw: () => relang() }) ?? null; } catch (e) { console.error(e); } }
       return base.fulfilled(el ?? value, ...rest);
     };
     const observer = {
@@ -55318,7 +55431,7 @@ const _v2cnode = function _vizCellNode(vizVariable,vizInspector,vizDetachNodes,d
         last = null;
         let el = null;
         const lang = languageOf([vizVariable]);
-        if (lang?.inspect) { try { el = lang.inspect(vizVariable, undefined, node, { pending: true }) ?? null; } catch (e) { console.error(e); } }
+        if (lang?.inspect) { try { el = lang.inspect(vizVariable, undefined, node, { pending: true, redraw: () => relang() }) ?? null; } catch (e) { console.error(e); } }
         if (el) { last = { value: undefined, rest: [vizVariable._name], pending: true }; return base.fulfilled(el, vizVariable._name); }
         return base.pending?.(...a);
       },
