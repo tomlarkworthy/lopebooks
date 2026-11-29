@@ -3327,7 +3327,26 @@ const _ss10_0 = function _raw_to_ojs(raw_parse,acorn,raw_body_uses,compile) {ret
   const comments = [];
   const fn = acorn.parseExpressionAt(p.fn, 0, { ecmaVersion: "latest", onComment: comments });
   const params = fn.params.map((x) => (x.type === "Identifier" ? x.name : "…"));
-  if (params.join(",") !== p.inputs.join(",")) return { reason: `the parameters (${params.join(", ")}) are not the inputs (${p.inputs.join(", ")}); an Observable JavaScript cell reads each input by its name` };
+  // Observable's compiler names the parameter of an input viewof x $0, $1, …; as Observable JavaScript the body reads viewof x
+  const special = new Map(params.flatMap((n, i) => (/^\$\d+$/.test(n) && /^viewof /.test(p.inputs[i] ?? "") ? [[n, p.inputs[i]]] : [])));
+  if (params.length !== p.inputs.length || params.some((n, i) => n !== p.inputs[i] && !special.has(n))) return { reason: `the parameters (${params.join(", ")}) are not the inputs (${p.inputs.join(", ")}); an Observable JavaScript cell reads each input by its name` };
+  const refs = [];
+  let shadowed = false;
+  const walk = (n, parent, key) => {
+    if (!n || typeof n.type !== "string") return;
+    if (n.type === "Identifier" && special.has(n.name)) {
+      const prop = (parent?.type === "MemberExpression" && key === "property" && !parent.computed) || (parent?.type === "Property" && key === "key" && !parent.computed && !parent.shorthand);
+      const binds = (parent?.type === "VariableDeclarator" && key === "id") || key === "params" || (parent?.type === "CatchClause" && key === "param");
+      if (binds) shadowed = true;
+      else if (!prop) refs.push(n);
+      return;
+    }
+    for (const [k, c] of Object.entries(n)) for (const x of Array.isArray(c) ? c : [c]) if (x && typeof x === "object") walk(x, n, k);
+  };
+  walk(fn.body, fn, "body");
+  if (shadowed) return { reason: `the body declares a name of its own parameters (${[...special.keys()].join(", ")})` };
+  // p.fn from s to e, each read of a $k parameter written as its viewof input
+  const cut = (s, e) => { let out = "", at = s; for (const r of refs.filter((r) => r.start >= s && r.end <= e).sort((x, y) => x.start - y.start)) { out += p.fn.slice(at, r.start) + special.get(r.name); at = r.end; } return out + p.fn.slice(at, e); };
   const uses = raw_body_uses(fn);
   if (fn.async && !uses.await) return { reason: "the function is async and has no await of its own; an Observable JavaScript cell is async when its body awaits" };
   if (fn.generator && !uses.yield) return { reason: "the function is a generator and has no yield of its own; an Observable JavaScript cell is a generator when its body yields" };
@@ -3335,7 +3354,7 @@ const _ss10_0 = function _raw_to_ojs(raw_parse,acorn,raw_body_uses,compile) {ret
   // a block of one return, with no comment outside the returned value, is written as the value
   const one = fn.body.type === "BlockStatement" && fn.body.body.length === 1 && fn.body.body[0].type === "ReturnStatement" ? fn.body.body[0].argument : null;
   const bare = one && !comments.some((c) => c.start < one.start || c.end > one.end) ? one : fn.expression ? fn.body : null;
-  const body = bare ? p.fn.slice(bare.start, bare.end) : p.fn.slice(fn.body.start, fn.body.end);
+  const body = bare ? cut(bare.start, bare.end) : cut(fn.body.start, fn.body.end);
   const text = (p.name === null ? "" : `${p.name} = `) + (bare && ["ObjectExpression", "SequenceExpression"].includes(bare.type) ? `(${body})` : body);
   let vars;
   try { vars = compile(text); } catch (e) { return { reason: `as Observable JavaScript the text does not compile: ${e?.message ?? e}` }; }
@@ -21966,7 +21985,7 @@ const _ss9_0 = function _anonymous(md) {return (md`**S1.5** A top-level \`const\
 const _ss10_0 = function _anonymous(md) {return (md`**S1.6** A name that more than one cell declares belongs to the first cell. Each later cell with that name is \`[duplicate-cell]\` ("a is already defined at line 1"). The checker reports the later cells as \`a (2)\`, \`a (3)\` and so on. The checker checks the first cell as usual, and a cell that takes the name reads the first cell. In a notebook module, an edit that gives a cell the name of another cell is stored as \`a (2)\` and does not run. The compiled variable of \`a (2)\` has the name \`$ss$2$a\`. A type declaration \`type X\` is the variable \`$ss$type$X\`. Thus each has a legal Observable JavaScript name.`);};
 const _ss11_0 = function _anonymous(md) {return (md`**S1.7** A cell with the name of a shell cell is \`[duplicate-cell]\`. A shell cell is a cell that is not checked, which the checker gets together with the checked cells (section 9). A notebook module gives the checker no shell cells.`);};
 const _ss12_0 = function _anonymous(md) {return (md`**S1.8** One \`const\` or \`let\` statement can declare several cells: \`const a = () => 1, b = () => 2;\` is two cells.`);};
-const _ss13_0 = function _anonymous(md) {return (md`**S1.9** A cell that takes itself is \`[cycle]\`. A cell that takes a cell that takes it back, directly or through other cells, is also \`[cycle]\` ("dependency cycle a -> b -> a"). The checker rejects every cell on the cycle.`);};
+const _ss13_0 = function _anonymous(md) {return (md`**S1.9** A cell that takes itself is \`[cycle]\`. A cell that takes a cell that takes it back, directly or through other cells, is also \`[cycle]\` ("dependency cycle a -> b -> a"). The checker rejects every cell on the cycle. A cycle that passes through imports between modules is \`[import-cycle]\` (S11.16).`);};
 const _ss14_0 = function _anonymous(md) {return (md`**S1.10** A top-level \`type\` or \`interface\` cannot have the name of a type of the checker. Such a declaration is \`[builtin-type-name]\`. The names are \`Array ReadonlyArray Record Js ValueOf String Number Boolean RegExp RegExpMatchArray Map Set Error Promise ArrayBuffer URL URLSearchParams Float32Array Float64Array Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Mut Borrowed State StateCell Action Events Listener Generator Iterable ArrayLike Clock Random Fetch FetchResponse Log Invalidation Compile Pool Cast Elem Child PointerData CommonProps ButtonProps InputProps CanvasProps IntrinsicElements\`. The declaration is not loaded, and the cells of the module read the type of the checker with that name.
 
 Since 2026-11-23, a type alias that is defined by itself is \`[type-cycle]\`, and is not loaded. An alias is defined by itself when no object, array, tuple or function type is between the alias and its own name. Names, unions, intersections, parentheses and generic aliases that return an argument do not count as between: \`type Key = Key\`, \`type A = B | number; type B = A\`. A use of such an alias adds no error of its own, so the program has one \`[type-cycle]\` for each alias (since 2026-11-23, a9; before that, each use was also \`[unknown-type]\`). \`type Tree = { readonly kids: readonly Tree[] }\` is accepted.`);};
@@ -22269,7 +22288,7 @@ const _ss47_0 = async function _test_spec_S1_9(spec_shown,soundscript,spec_is,sp
 const _ss48_0 = function _anonymous(md) {return (md`## 2. Inputs and names
 
 The parameters of a cell name the cells that it reads. A body can use its parameters, its locals, a fixed set of prelude functions and intrinsics, and the capabilities that it takes as parameters. A body can use no other name.`);};
-const _ss49_0 = function _anonymous(md) {return (md`**S2.1** The parameters of a cell are its inputs. The cell takes them by name. A parameter must name a cell of the module, a foreign declaration, a shell cell, a capability, or a variable in another language (section 11). If it does not, it is \`[inject-unknown]\`. Only the parameter list of the cell itself is its input list. Thus a cell whose value is a function is two arrows: \`const double = () => (n: number) => n * 2\`.`);};
+const _ss49_0 = function _anonymous(md) {return (md`**S2.1** The parameters of a cell are its inputs. The cell takes them by name. A parameter must name a cell of the module, a foreign declaration, a shell cell, a capability, a variable in another language (section 11), or a variable imported from another checked SoundScript module (S11.12). If it does not, it is \`[inject-unknown]\`. Only the parameter list of the cell itself is its input list. Thus a cell whose value is a function is two arrows: \`const double = () => (n: number) => n * 2\`.`);};
 const _ss50_0 = function _anonymous(md) {return (md`**S2.2** An input is a plain identifier. A destructuring pattern, a default value or a rest parameter is \`[inject-pattern]\`.`);};
 const _ss51_0 = function _anonymous(md) {return (md`**S2.3** An input with no type annotation has the value type of the cell that it names. An input with an annotation must accept that value type. If it does not, it is \`[inject-type]\`.`);};
 const _ss52_0 = function _anonymous(md) {return (md`**S2.4** The value type of a cell is its return type \`T\`, with these exceptions:
@@ -24309,7 +24328,7 @@ const _ss258_0 = function _anonymous(md) {return (md`**S8.4** A cell whose compi
 const _ss259_0 = function _anonymous(md) {return (md`**S8.5** A state cell keeps its value only through the last value of its variable (S6.2). The runtime clears the last value of a variable in error. Thus a state cell that was in error starts again from its initial value. A state cell was in error when an input blocked it, when an input threw, or when it was rejected and later repaired. The runtime has one exception: when a newer run replaced the failed run before the failed run settled, the last value is not cleared. S6.2 then applies as if there was no error. Which of the two occurs is not specified. A state cell that must survive an error should not have inputs that can fail.`);};
 const _ss260_0 = function _anonymous(md) {return (md`**S8.6** A listener in the broken part ends when the edit is applied. Nothing is delivered to it after that. When the part is repaired, the listener attaches again, one time.`);};
 const _ss261_0 = function _anonymous(md) {return (md`**S8.7** \`compile\` does not run an island that holds a cell that is not ok. An island of ok cells runs when another cell of the module does not parse.`);};
-const _ss262_0 = function _anonymous(md) {return (md`**S8.8** An edit checks a cell again only when the key of the cell changed. Each cell has a key: its text, the settings of the check, and what it reads of each name that it holds. Examples are the type of a cell that it takes, the text of each type declaration that it reaches, and whether a name is a cell in another language (S11.10). A cell whose key is the key of its last check keeps the result of that check. The notebook keeps the result on the compiled definition of the cell; the editor keeps the result of an edit that it has not stored, and drops that result when it stores the edit. The result is the same as a check of the whole module. \`test_spec_S8_8\` compares the two after each step. The whole module is checked again on the first check after the notebook loads, for a completion, and when a cell holds a form that the check of one cell does not cover, such as \`Promise\` with no type argument. A cell whose compiled definition is frozen, or is shared with another cell, is checked again on each check.`);};
+const _ss262_0 = function _anonymous(md) {return (md`**S8.8** An edit checks a cell again only when the key of the cell changed. Each cell has a key: its text, the settings of the check, and what it reads of each name that it holds. Examples are the type of a cell that it takes, the text of each type declaration that it reaches, and whether a name is a cell in another language (S11.10). For each imported cell, the key also holds its module, its name, its type and the declarations that the type names (S11.12, S11.13). A cell whose key is the key of its last check keeps the result of that check. The notebook keeps the result on the compiled definition of the cell; the editor keeps the result of an edit that it has not stored, and drops that result when it stores the edit. The result is the same as a check of the whole module. \`test_spec_S8_8\` compares the two after each step. The whole module is checked again on the first check after the notebook loads, for a completion, and when a cell holds a form that the check of one cell does not cover, such as \`Promise\` with no type argument. A cell whose compiled definition is frozen, or is shared with another cell, is checked again on each check.`);};
 const _ss263_0 = function _spec_editFirst() {return ([
   "const width = () => 640;",
   "const height = () => 400;",
@@ -24701,8 +24720,8 @@ const _ss302_0 = async function _test_spec_S10_2(spec_shown,spec_load,spec_is,sp
 };
 const _ss303_0 = function _anonymous(md) {return (md`## 11. Observable JavaScript and raw cells
 
-A SoundScript cell reads a cell in another language of the same module through a typed parameter. The notebook checks and copies the value when it arrives.`);};
-const _ss304_0 = function _anonymous(md) {return (md`**S11.1** A parameter can name another variable of the module: an Observable JavaScript cell, a raw cell or an import. If the parameter names no SoundScript cell, foreign declaration, shell cell or capability, it takes the value of that variable. A parameter that names none of these is \`[inject-unknown]\`.`);};
+A SoundScript cell reads a cell in another language of the same module through a typed parameter. The notebook checks and copies the value when it arrives. A cell imported from another checked SoundScript module is not such a cell: it keeps its type (S11.12 to S11.17).`);};
+const _ss304_0 = function _anonymous(md) {return (md`**S11.1** A parameter can name another variable of the module: an Observable JavaScript cell, a raw cell or an import other than a plain import of a checked cell (S11.12). If the parameter names no SoundScript cell, foreign declaration, shell cell or capability, it takes the value of that variable. A parameter that names none of these is \`[inject-unknown]\`.`);};
 const _ss305_0 = function _anonymous(md) {return (md`**S11.2** Such a parameter must have a type annotation. Without one it is \`[boundary-unannotated]\`.`);};
 const _ss306_0 = function _anonymous(md) {return (md`**S11.3** The annotation can use \`number\`, \`string\`, \`boolean\`, \`null\`, \`undefined\`, literal types, \`unknown\`, arrays, tuples, object types and interfaces with no methods and no index signature, unions, and aliases of these.
 
@@ -24746,13 +24765,19 @@ const _ss314_0 = function _anonymous(md) {return (md`**S11.11** A function from 
 - gives values that mean what the cell uses them for.
 
 The notebook checks S11.4 to S11.9: each result has the declared type and is a frozen copy, the function gets copies, no thrown object gets to the cell as the same object, and no action captures the function. A checked cell that calls such a function is only as pure as the function. Two calls with equal arguments can give different results. An action that the function calls can run the calling cell again.`);};
-const _ss315_0 = function _anonymous(md) {return (md`These are the cells of this section. \`s11_rows\`, \`viewof s11_level\` and \`s11_measure\` are Observable JavaScript. \`s11_raw_area\` is raw. The \`s11_\` cells after them are SoundScript. \`s11_measured\` calls the function \`s11_measure\`.`);};
-const _ss316_0 = function _anonymous(md) {return (md`\`s11_late_twice\` takes \`s11_late\`, which no cell of this module defines. Thus it shows an error. It is rejected until \`test_spec_S11_10\` defines \`s11_late\` for a short time (S11.10).`);};
-const _ss317_0 = function _s11_rows() {return ([{ price: 1, name: "tea" }, { price: 2.5, name: "cake" }]);};
-const _ss318_0 = function _s11_level(Inputs) {return (Inputs.range([0, 10], { step: 1, value: 5, label: "s11_level" }));};
-const _ss318_1 = (G, _) => G.input(_);
-const _ss319_0 = function _s11_measure() {return ((s) => ({ n: s.length, s }));};
-const _raw320 = function/*{lang:"raw"}*/ () {
+const _ss315_0 = function _anonymous(md) {return (md`**S11.12** A parameter that names a variable imported from another module whose cells are checked SoundScript takes the type that cell has in its own module. It needs no annotation. An annotation, if given, must accept that type; otherwise it is \`[import-type]\`, and the message names the cell and the module. When the module has no cell of that name it is \`[import-unknown]\`. When the cell is not ok in its module, the reading cell is blocked (S8.2).`);};
+const _ss316_0 = function _anonymous(md) {return (md`**S11.13** The type declarations that the imported type names come with it, and are read before the module's own. A name that the module also declares, or that two imports declare with different text, is \`[import-type-clash]\`. The same text from two modules is one type.`);};
+const _ss317_0 = function _anonymous(md) {return (md`**S11.14** An import is plain when it is \`import {x} from "…"\` of a compiled SoundScript cell, with no \`with\`, and the cell is not the value of a state cell. A plain import has no boundary: S11.2 to S11.6 do not apply, the value is not copied, and a type that S11.3 refuses, such as a function that returns a function, can be imported. The value was frozen when its cell published it (S4.6). An import with \`with\` is a cell in another language: it needs an annotation, and S11.2 to S11.6 apply.`);};
+const _ss318_0 = function _anonymous(md) {return (md`**S11.15** A cell that reads a plain import reads the cell of the other module, not the import variable. Defining the import variable again does not change what the cell reads; the cell is then checked again, and with no annotation it is \`[boundary-unannotated]\` and does not run. A saved module keeps the reading cell working when it is loaded again.`);};
+const _ss319_0 = function _anonymous(md) {return (md`**S11.16** Two modules that read each other's cells through imports form a cycle. Each cell that reads through the cycle is \`[import-cycle]\`, and the message names the modules in order. No types are given across a cycle.`);};
+const _ss320_0 = function _anonymous(md) {return (md`**S11.17** An edit of a cell checks again the cells of other modules that import it, and S8.3 holds across modules: the edited cell and every reading cell whose compiled form changes are defined in one step. An edit that leaves the imported type and its declarations the same does not check the reading cells again. S11.9 still holds for an imported cell: an action may not capture its value.`);};
+const _ss321_0 = function _anonymous(md) {return (md`These are the cells of this section. \`s11_rows\`, \`viewof s11_level\` and \`s11_measure\` are Observable JavaScript. \`s11_raw_area\` is raw. The \`s11_\` cells after them are SoundScript. \`s11_measured\` calls the function \`s11_measure\`.`);};
+const _ss322_0 = function _anonymous(md) {return (md`\`s11_late_twice\` takes \`s11_late\`, which no cell of this module defines. Thus it shows an error. It is rejected until \`test_spec_S11_10\` defines \`s11_late\` for a short time (S11.10).`);};
+const _ss323_0 = function _s11_rows() {return ([{ price: 1, name: "tea" }, { price: 2.5, name: "cake" }]);};
+const _ss324_0 = function _s11_level(Inputs) {return (Inputs.range([0, 10], { step: 1, value: 5, label: "s11_level" }));};
+const _ss324_1 = (G, _) => G.input(_);
+const _ss325_0 = function _s11_measure() {return ((s) => ({ n: s.length, s }));};
+const _raw326 = function/*{lang:"raw"}*/ () {
   return 12;
 };
 const _ss_$ss$type$S11Row = function _$ss$type$S11Row() {return (void /*{lang:"ss"}*//*ss^{"d":"type S11Row = { price: number; name: string };"}*/0);};
@@ -24764,7 +24789,7 @@ const _ss_s11_big = function _s11_big(ss_action,ss_out,ss_viewRef,$0) { const ac
 const _ss_s11_late_twice = function _s11_late_twice(ss_rejected,ss_release) {return (ss_rejected(/*{lang:"ss"}*//*ss^{"d":"const s11_late_twice = (s11_late: number) => s11_late * 2;","rejected":["[inject-unknown] parameter s11_late names no cell, foreign or capability"]}*/"s11_late_twice", ["[inject-unknown] parameter s11_late names no cell, foreign or capability"], ss_release(this)));};
 const _ss_$ss$type$S11Measure = function _$ss$type$S11Measure() {return (void /*{lang:"ss"}*//*ss^{"d":"type S11Measure = { n: number; s: string };"}*/0);};
 const _ss_s11_measured = function _s11_measured(ss_out,ss_cross,s11_measure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"const s11_measured = ","t":";"}*/(s11_measure/*ss:: (s: string) => S11Measure*/) => s11_measure("tea"))(ss_cross(s11_measure, {"k":"fn","ps":[{"k":"str"}],"ret":{"k":"rec","props":[["n",{"k":"num"},false],["s",{"k":"str"},false]]},"async":false}, "s11_measured.s11_measure", "@tomlarkworthy/soundscript-spec")), "s11_measured", 1));};
-const _ss322_0 = function _spec_rejects_11() {return ([
+const _ss328_0 = function _spec_rejects_11() {return ([
   { statement: "S11.1", rule: "inject-unknown", source: "const f = (nothing: number) => nothing;", outside: [] },
   { statement: "S11.2", rule: "boundary-unannotated", source: "const f = (rows) => 1;", outside: [{ name: "rows" }] },
   { statement: "S11.3", rule: "boundary-type", source: "const f = (g: { run: () => number }) => 1;", outside: [{ name: "g" }] },
@@ -24799,8 +24824,8 @@ const _ss322_0 = function _spec_rejects_11() {return ([
   { statement: "S11.9", rule: "forgets", source: "interface I {}\nconst box = (g: () => number) => state<I>(g);", outside: [{ name: "g" }] },
   { statement: "S11.9", rule: "forgets", source: "function* ev(g: () => number): Generator<{}> { yield g; }", outside: [{ name: "g" }] }
 ]);};
-const _ss323_0 = function _spec_rejects_11_view(spec_shown,spec_rejectsTable,spec_rejects_11) {return (spec_shown && spec_rejectsTable(spec_rejects_11));};
-const _ss324_0 = function _spec_load(runtime,ss_instances,soundscript,ss_outside,ss_moduleName,realize) {return (async (source, outside) => {
+const _ss329_0 = function _spec_rejects_11_view(spec_shown,spec_rejectsTable,spec_rejects_11) {return (spec_shown && spec_rejectsTable(spec_rejects_11));};
+const _ss330_0 = function _spec_load(runtime,ss_instances,soundscript,ss_outside,ss_moduleName,realize) {return (async (source, outside) => {
   // source's SoundScript cells compiled and run in a module of their own beside outside, {name: [inputs,
   // function]}, plain variables standing for cells in other languages, or {name: {from: module}}, an
   // import of name from module; every variable observed
@@ -24816,7 +24841,7 @@ const _ss324_0 = function _spec_load(runtime,ss_instances,soundscript,ss_outside
   const vars = defs.map((d, i) => m.variable({}).define(d.name, d.inputs, fns[i]));
   return { module: m, value: (n) => m.value(n), dispose: () => { for (const v of [...runtime._variables]) if (v._module === m) { soundscript.release(v._value); v.delete(); } } };
 });};
-const _ss325_0 = async function _test_spec_S11_1(spec_shown,spec_okCellsWith,spec_rulesOf,spec_module,spec_rejectsFor) {
+const _ss331_0 = async function _test_spec_S11_1(spec_shown,spec_okCellsWith,spec_rulesOf,spec_module,spec_rejectsFor) {
   await spec_shown;
   const ok = spec_okCellsWith("const a = (rows: number[]) => rows.length;", [{ name: "rows" }]);
   if (ok !== "a:ok") throw new Error(ok);
@@ -24829,8 +24854,8 @@ const _ss325_0 = async function _test_spec_S11_1(spec_shown,spec_okCellsWith,spe
   if ((await spec_module.value("s11_area")) !== 13) throw new Error("s11_area is not 13");
   return `${spec_rejectsFor("S11.1")}; a capability and a SoundScript cell named like another variable win; s11_area reads the raw s11_raw_area`;
 };
-const _ss326_0 = function _test_spec_S11_2(spec_shown,spec_rejectsFor) {return (spec_shown && (spec_rejectsFor("S11.2")));};
-const _ss327_0 = async function _test_spec_S11_3(spec_shown,spec_okCellsWith,spec_rejectsFor) {
+const _ss332_0 = function _test_spec_S11_2(spec_shown,spec_rejectsFor) {return (spec_shown && (spec_rejectsFor("S11.2")));};
+const _ss333_0 = async function _test_spec_S11_3(spec_shown,spec_okCellsWith,spec_rejectsFor) {
   await spec_shown;
   const ok = spec_okCellsWith('type R = { a: number; b?: string[] };\nconst f = (x: R | null, y: unknown, z: [number, "a" | "b"], w: boolean, u: undefined) => 1;', ["x", "y", "z", "w", "u"].map((name) => ({ name })));
   if (ok !== "f:ok") throw new Error(ok);
@@ -24838,13 +24863,13 @@ const _ss327_0 = async function _test_spec_S11_3(spec_shown,spec_okCellsWith,spe
   if (fns !== "f:ok") throw new Error(fns);
   return `${spec_rejectsFor("S11.3")}; primitives, literals, unknown, tuples, optional properties and unions are accepted; a function type as the whole annotation, with an optional parameter, a Promise result, through an alias, and returning void, is accepted`;
 };
-const _ss328_0 = async function _test_spec_S11_3_recursive(spec_shown,spec_okCellsWith) {
+const _ss334_0 = async function _test_spec_S11_3_recursive(spec_shown,spec_okCellsWith) {
   await spec_shown;
   const ok = spec_okCellsWith("type Tree = { v: number; kids: Tree[] };\ntype Expr = Bin | Num;\ntype Bin = { type: \"bin\"; l: Expr; r: Expr };\ntype Num = { type: \"num\"; v: number };\nconst f = (x: Tree, y: Expr, z: Tree[] | null) => 1;", ["x", "y", "z"].map((name) => ({ name })));
   if (ok !== "f:ok") throw new Error(ok);
   return "a recursive alias, a mutually recursive union and an array of one are accepted";
 };
-const _ss329_0 = async function _test_spec_S11_4(spec_shown,spec_load,spec_module) {
+const _ss335_0 = async function _test_spec_S11_4(spec_shown,spec_load,spec_module) {
   await spec_shown;
   let rows = [{ price: 1 }, { price: 2 }];
   const L = await spec_load("const total = (rows: { price: number }[]) => rows.reduce((a, r) => a + r.price, 0);\nconst other = (rows: unknown) => 7;", { rows: [[], () => rows] });
@@ -24861,7 +24886,7 @@ const _ss329_0 = async function _test_spec_S11_4(spec_shown,spec_load,spec_modul
     return msg;
   } finally { L.dispose(); }
 };
-const _ss330_0 = async function _test_spec_S11_4_cycle(spec_shown,spec_load) {
+const _ss336_0 = async function _test_spec_S11_4_cycle(spec_shown,spec_load) {
   await spec_shown;
   const loop = { v: 1, kids: [] };
   loop.kids.push({ v: 2, kids: [loop] });
@@ -24873,7 +24898,7 @@ const _ss330_0 = async function _test_spec_S11_4_cycle(spec_shown,spec_load) {
     return msg;
   } finally { L.dispose(); }
 };
-const _ss331_0 = async function _test_spec_S11_4_function(spec_shown,spec_load,spec_is) {
+const _ss337_0 = async function _test_spec_S11_4_function(spec_shown,spec_load,spec_is) {
   await spec_shown;
   const L = await spec_load("type M = { n: number };\nconst sized = (measure: (s: string) => M) => { try { return measure(\"abc\").n; } catch (e) { return typeof e === \"object\" && e !== null && \"message\" in e ? String(e.message) : \"no message\"; } };\nconst later = async (fetchM: (s: string) => Promise<M>) => (await fetchM(\"abc\")).n;", { measure: [[], () => () => ({ n: "3" })], fetchM: [[], () => async () => ({ n: 3 })] });
   try {
@@ -24897,7 +24922,7 @@ const _ss331_0 = async function _test_spec_S11_4_function(spec_shown,spec_load,s
     return `a wrong result and a throw reach the cell as a TypeError: ${msg}; the async result resolves to 3 and rejects on a wrong one`;
   } finally { L.dispose(); }
 };
-const _ss332_0 = async function _test_spec_S11_4_function_reject(spec_shown,spec_load,spec_is) {
+const _ss338_0 = async function _test_spec_S11_4_function_reject(spec_shown,spec_load,spec_is) {
   await spec_shown;
   // the rest of S11.4's function sentences; test_spec_S11_4_function is at the cell size limit
   const boom = new Error("no");
@@ -24916,7 +24941,7 @@ const _ss332_0 = async function _test_spec_S11_4_function_reject(spec_shown,spec
     return "a rejected promise rejects the cell's promise with a TypeError naming the function; a synchronous throw from a function typed as returning a promise is thrown at the call as a TypeError";
   } finally { A.dispose(); S.dispose(); }
 };
-const _ss333_0 = async function _test_spec_S11_5_function_this(spec_shown,spec_load,spec_is) {
+const _ss339_0 = async function _test_spec_S11_5_function_this(spec_shown,spec_load,spec_is) {
   await spec_shown;
   // strict: the function sees this as undefined; sloppy (new Function): JavaScript gives it globalThis instead
   const L = await spec_load("const strict = (probe: () => boolean) => probe();\nconst sloppy = (loose: () => boolean) => loose();", { probe: [[], () => function () { "use strict"; return this === undefined; }], loose: [[], () => new Function("return this === undefined")] });
@@ -24926,7 +24951,7 @@ const _ss333_0 = async function _test_spec_S11_5_function_this(spec_shown,spec_l
     return "the function is called with this undefined: a strict function sees undefined, a sloppy one globalThis";
   } finally { L.dispose(); }
 };
-const _ss334_0 = async function _test_spec_S11_5(spec_shown,spec_load) {
+const _ss340_0 = async function _test_spec_S11_5(spec_shown,spec_load) {
   await spec_shown;
   const L = await spec_load("const keep = (o: { xs: number[] }) => o;\nconst whole = (u: unknown) => u;\nconst fn = (f: unknown) => 1;\nconst either = (e: { a: number } | { a: string }, q: number[] | string[]) => [e.a, q.length];", { o: [[], () => ({ xs: [1], extra: 2 })], u: [[], () => ({ a: [1, { b: 2 }] })], f: [[], () => () => 1], e: [[], () => ({ a: "x" })], q: [[], () => ["y"]] });
   try {
@@ -24941,7 +24966,7 @@ const _ss334_0 = async function _test_spec_S11_5(spec_shown,spec_load) {
     return `a frozen copy with the declared properties; unknown copied whole; ${msg}`;
   } finally { L.dispose(); }
 };
-const _ss335_0 = async function _test_spec_S11_5_recursive(spec_shown,spec_load) {
+const _ss341_0 = async function _test_spec_S11_5_recursive(spec_shown,spec_load) {
   await spec_shown;
   let shared = { v: 0, kids: [] };
   for (let i = 1; i <= 30; i++) shared = { v: i, kids: [shared, shared] };
@@ -24958,7 +24983,7 @@ const _ss335_0 = async function _test_spec_S11_5_recursive(spec_shown,spec_load)
     return "a tree of 2^30 paths over 31 objects is copied once per object, frozen, with its sharing; a tree 10000 deep crosses";
   } finally { L.dispose(); }
 };
-const _ss336_0 = async function _test_spec_S11_5_function(spec_shown,spec_load,spec_is,spec_module) {
+const _ss342_0 = async function _test_spec_S11_5_function(spec_shown,spec_load,spec_is,spec_module) {
   await spec_shown;
   let got = null;
   const L = await spec_load("type Box = { xs: number[] };\nconst box = (): Box => ({ xs: [1, 2] });\nconst kept = (store: (b: Box) => number, box: Box) => [store(box), box.xs.length];", { store: [[], () => (b) => { got = b; return b.xs.length; }] });
@@ -24971,7 +24996,7 @@ const _ss336_0 = async function _test_spec_S11_5_function(spec_shown,spec_load,s
     return "the function gets a frozen copy of the argument, not the cell's value; s11_measured, calling the Observable JavaScript s11_measure, is a frozen {n: 3, s: \"tea\"}";
   } finally { L.dispose(); }
 };
-const _ss337_0 = async function _test_spec_S11_6_function(spec_shown,spec_load) {
+const _ss343_0 = async function _test_spec_S11_6_function(spec_shown,spec_load) {
   await spec_shown;
   const raw = (s) => ({ n: s.length });
   const L = await spec_load("type M = { n: number };\nconst w = (f: (s: string) => M) => f;", { tick: [[], () => 0], f: [["tick"], () => raw] });
@@ -24997,7 +25022,7 @@ const _ss337_0 = async function _test_spec_S11_6_function(spec_shown,spec_load) 
     return "the same function delivered again is the same function to the cell, also when another module's cell and parameter of the same names is delivered one in between; another function is a new one, and so is the first one delivered after it; none is the raw function";
   } finally { L.dispose(); }
 };
-const _ss338_0 = async function _test_spec_S11_6(spec_shown,spec_load,runtime,spec_runs) {
+const _ss344_0 = async function _test_spec_S11_6(spec_shown,spec_load,runtime,spec_runs) {
   await spec_shown;
   const rows = [{ price: 1 }];
   const L = await spec_load("const total = (rows: { price: number }[]) => rows.reduce((a, r) => a + r.price, 0);", { rows: [[], () => rows] });
@@ -25016,7 +25041,7 @@ const _ss338_0 = async function _test_spec_S11_6(spec_shown,spec_load,runtime,sp
     return "changed in place: seen; equal again: run again, and still 5";
   } finally { L.dispose(); }
 };
-const _ss339_0 = async function _test_spec_S11_7(spec_shown,runtime,spec_module,spec_load,spec_is,ss_outside,spec_flush,spec_rejectsFor) {
+const _ss345_0 = async function _test_spec_S11_7(spec_shown,runtime,spec_module,spec_load,spec_is,ss_outside,spec_flush,spec_rejectsFor) {
   await spec_shown;
   const bump = [...runtime._variables].find((v) => v._module === spec_module && v._name === "s11_bump");
   const inputs = bump._inputs.map((i) => i._name);
@@ -25035,7 +25060,7 @@ const _ss339_0 = async function _test_spec_S11_7(spec_shown,runtime,spec_module,
   } finally { A.dispose(); }
   return `${spec_rejectsFor("S11.7")}; s11_bump takes viewof s11_level as State<number> through an input on it, s11_shown its value; add, in another module, takes the imported state cell count as State<number> through its imported viewof count and writes it (5)`;
 };
-const _ss340_0 = async function _test_spec_S11_8(spec_shown,spec_module,soundscript,Event) {
+const _ss346_0 = async function _test_spec_S11_8(spec_shown,spec_module,soundscript,Event) {
   await spec_shown;
   const el = await spec_module.value("viewof s11_level");
   const bump = await spec_module.value("s11_bump"), big = await spec_module.value("s11_big");
@@ -25063,7 +25088,7 @@ const _ss340_0 = async function _test_spec_S11_8(spec_shown,spec_module,soundscr
   }
   return "the control's change reaches the State; a write sets the control and dispatches one input; set(99) holds 10";
 };
-const _ss341_0 = async function _test_spec_S11_8_object(spec_shown,EventTarget,spec_load,Event,spec_flush,spec_is) {
+const _ss347_0 = async function _test_spec_S11_8_object(spec_shown,EventTarget,spec_load,Event,spec_flush,spec_is) {
   await spec_shown;
   // a view whose value is an array: a change on the control is not echoed back; a write dispatches one input
   const el = Object.assign(new EventTarget(), { value: [1, 2] });
@@ -25081,7 +25106,7 @@ const _ss341_0 = async function _test_spec_S11_8_object(spec_shown,EventTarget,s
     return "the control's change: one input event, len 3; clear: one more input event, the control holds [], len 0";
   } finally { L.dispose(); }
 };
-const _ss342_0 = async function _test_spec_S11_9(spec_shown,soundscript,spec_okCellsWith,spec_rejectsFor) {
+const _ss348_0 = async function _test_spec_S11_9(spec_shown,soundscript,spec_okCellsWith,spec_rejectsFor) {
   await spec_shown;
   // a state cell made from the function is refused; one made from its result is read inside an action
   const r = soundscript.checkSources({ cells: "const box = (g: () => number) => state(g);\nconst n = () => state(0);\nconst run = (box: State<() => number>, n: State<number>) => action(() => n.set(read(box)()));", tsx: true, outside: [{ name: "g" }] });
@@ -25091,7 +25116,7 @@ const _ss342_0 = async function _test_spec_S11_9(spec_shown,soundscript,spec_okC
   if (ok !== "box:ok,n:ok,run:ok") throw new Error(ok);
   return `${spec_rejectsFor("S11.9")}; a state cell made from a function of another language is [action-capture]; one made from its result, read inside an action, is accepted`;
 };
-const _ss343_0 = async function _test_spec_S11_10(spec_shown,runtime,spec_module,soundscript,ss_language) {
+const _ss349_0 = async function _test_spec_S11_10(spec_shown,runtime,spec_module,soundscript,ss_language) {
   await spec_shown;
   const name = (n) => [...runtime._variables].find((v) => v._module === spec_module && v._name === n);
   const rejected = () => soundscript.compiledKind(String(name("s11_late_twice")?._definition))?.callee === "rejected";
@@ -25112,7 +25137,7 @@ const _ss343_0 = async function _test_spec_S11_10(spec_shown,runtime,spec_module
   if (!(await until(rejected))) throw new Error("s11_late_twice was not checked again when s11_late was deleted");
   return "rejected; 42 once s11_late was added; rejected once it was renamed; 42 when renamed back; rejected once it was deleted";
 };
-const _ss344_0 = async function _test_spec_S11_11(spec_shown,spec_load,spec_is) {
+const _ss350_0 = async function _test_spec_S11_11(spec_shown,spec_load,spec_is) {
   await spec_shown;
   let k = 0;
   const L = await spec_load("type M = { n: number };\nconst twice = (count: (s: string) => M) => [count(\"a\").n, count(\"a\").n];", { count: [[], () => () => ({ n: ++k })] });
@@ -25121,37 +25146,39 @@ const _ss344_0 = async function _test_spec_S11_11(spec_shown,spec_load,spec_is) 
     return "two calls with equal arguments gave [1, 2]: equal results are trusted, not checked";
   } finally { L.dispose(); }
 };
-const _ss345_0 = function _anonymous(md) {return (md`## Not specified
+const _ss351_0 = function _anonymous(md) {return (md`## Not specified
 
 This section lists behaviour that the code has today and that this page does not promise. Each item is not decided or not finished. Do not rely on any of them.`);};
-const _ss346_0 = function _anonymous(md) {return (md`- A \`Mut\` in a parameter of a parameter of a function is not removed (S4.4). A cell that takes \`(cb: (x: Mut<number[]>) => void) => void\` from another cell can write the value that the function gives to \`cb\`. By S4.10 that value is fresh or from the calling cell, because a kept function cannot capture a shared \`Mut\`. It is not decided whether S4.4 removes it. Found 2026-11-23.`);};
-const _ss347_0 = function _anonymous(md) {return (md`- A \`Mut\` in the result of a function from another language (section 11) is kept. \`lib.get().push(1)\` for a foreign \`get: () => Mut<number[]>\` is accepted, and so is a write to a \`Mut\` field of such a result. S4.4 removes a \`Mut\` only from the value that a SoundScript cell exposes. The owner ruled this out of scope (2026-11-23).`);};
-const _ss348_0 = function _anonymous(md) {return (md`- A function from another language is not a point of S4.11, and S4.12 does not check a call of one. The checker accepts a cell that gives such a function a read-only name for a \`Mut\`, or the \`Mut\` itself, and writes the \`Mut\` later in the same body. The checker does not know if the foreign function keeps the value.`);};
-const _ss349_0 = function _anonymous(md) {return (md`- \`DataView\`, \`TextEncoder\`, \`TextDecoder\` and \`Symbol\` were on the first list of allowed intrinsics (the rule list of the tutorial). The checker has no signatures for them. A read of one makes the cell unsupported, and \`new\` on one is \`[new-non-intrinsic]\`.`);};
-const _ss350_0 = function _anonymous(md) {return (md`- \`BigInt64Array\` and \`BigUint64Array\` are \`[free-name]\`. The checker has a model of the other nine typed arrays (S2.6) and not of these two. It is not decided whether they are allowed.`);};
-const _ss351_0 = function _anonymous(md) {return (md`- \`prototype\` read through the \`constructor\` of a value, such as \`[].constructor.prototype\`, makes the cell unsupported. \`[banned-member]\` (S2.7) does not reject it, and no other rule does. In a notebook module the cell is rejected (S8.2).`);};
-const _ss352_0 = function _anonymous(md) {return (md`- \`Object.assign\` onto a fresh literal (\`Object.assign({}, o)\`) and \`satisfies\` make the cell unsupported: the checker does not accept it and does not reject it. In a notebook module such a cell is rejected (S8.2).`);};
-const _ss353_0 = function _anonymous(md) {return (md`- An angle-bracket cast \`<number>e\` is \`[no-cast]\` when the module is checked without JSX. A notebook module is checked with JSX, where the cast does not parse.`);};
-const _ss354_0 = function _anonymous(md) {return (md`- The number of times that a listener cell runs again when its events cell stops and starts again (S7.5). By S8.4 it runs one time or more for each run of the events cell. \`test_spec_S7_5\` reports the count and does not assert it.`);};
-const _ss355_0 = function _anonymous(md) {return (md`- A write to a state cell while it computes again, after an input changed and before the cell has run (S6.2). Today the write goes to the state cell as it was. It is kept only if the cell runs again with the same inputs.`);};
-const _ss356_0 = function _anonymous(md) {return (md`- An \`Action\` held in a state cell (an undo stack, a current tool). The checker accepts it. The content of the state cell after the cell of the action is edited or deleted is observed, not decided.`);};
-const _ss357_0 = function _anonymous(md) {return (md`- The order of listeners in different modules. The runtime puts them in order by module name and then by position. A module with no name, such as a module made for a test, gets a random name.`);};
-const _ss358_0 = function _anonymous(md) {return (md`- An async generator as an events cell. The checker takes only a sync generator as \`Events\` (S7.1). The runtime also delivers the values of an async generator.`);};
-const _ss359_0 = function _anonymous(md) {return (md`- A type declared two times. The first is used. The second is a module-level \`[duplicate-cell]\` that does not give the line of the first.`);};
-const _ss360_0 = function _anonymous(md) {return (md`- A top-level \`declare const\` is \`[module-level]\` today (S1.4). It is not decided if an ambient declaration is correct in a module of cells.`);};
-const _ss361_0 = function _anonymous(md) {return (md`- A cell in another language read by an island of \`compile(...)\`. Today it is rejected: the name of such a cell, for example \`k\`, as an island input is \`[compile-island]\` with the message "no cell k".`);};
-const _ss362_0 = function _anonymous(md) {return (md`- \`compile(...)\` and \`pool\` outside S2.5 and S8.7. The checker has three rules for them that no statement gives: \`[compile-island]\` (an island that is not a set of ok, synchronous cells), \`[compile-options]\` (options other than \`{ runtime?: Pool }\`) and \`[compile-boundary]\` (an island input that cannot be sent to a worker, such as a function).`);};
-const _ss363_0 = function _anonymous(md) {return (md`- A dependency cycle that goes through a cell in another language. The checker gets only the names of those cells, not their inputs, so it cannot see such a cycle.`);};
-const _ss364_0 = function _anonymous(md) {return (md`- A DOM node from another language put in JSX.`);};
-const _ss365_0 = function _anonymous(md) {return (md`- A listener while an input of its events cell throws. The events cell does not run again. A listener that waited for that run continues to get the values of the old generator until the listener cell runs again or is deleted (measured 2026-11-20: 30 values in 30 rounds).`);};
-const _ss366_0 = function _anonymous(md) {return (md`- The requests that an async cell makes when its input changes while it waits. The Runtime runs only the latest input after the pending one. Thus a request can be skipped, and a request whose input is a state cell can be made two times. \`spec_s6_latestWins\` and \`spec_s6_everyAnswer\` are the two ways to write a program that does not depend on this.`);};
-const _ss367_0 = function _anonymous(md) {return (md`- A handler that makes several top-level calls, such as \`onClick={() => { begin(); load(); }}\`. An event attribute takes one action, so this is not available.`);};
-const _ss368_0 = function _anonymous(md) {return (md`- A change that the user makes on the control of a view while an action call that wrote the view waits to commit. Today the commit replaces the change of the user.`);};
-const _ss369_0 = function _anonymous(md) {return (md`- The final value of a state cell when two async cells each feed a listener that writes it. Each listener writes when its fetch answers. Thus the state cell keeps the value of the response that arrived last, and that order is not specified.`);};
-const _ss370_0 = function _anonymous(md) {return (md`- JavaScript in the same page writes a value that a cell publishes when a freeze does not stop the write (S4.6, S4.8). Such a write is a write to a typed array or an \`ArrayBuffer\`, a call of a method of \`Map.prototype\` or \`Set.prototype\` that writes (\`set\`, \`add\`, \`delete\`, \`clear\`) on a published \`Map\` or \`Set\`, or a setter of \`URL.prototype\` on a published \`URL\`. The write gives no error, and a cell that reads the value sees it. The checker stops such writes in SoundScript cells only. Attack 14 (2026-11-25) records 9 such rows.`);};
-const _ss371_0 = function _anonymous(md) {return (md`- JavaScript that calls an action gives it arguments that are not checked against the types that the action declares. The run time freezes the arguments (S4.6) and checks them for a function or a promise made in a body that has not returned (S4.12). It does not check their types. The checker checks each call from a SoundScript cell. Attack 14 (2026-11-25) records 3 such rows.`);};
-const _ss372_0 = function _anonymous(md) {return (md`- An action taken before its state cell went into error, and called while the state cell is in error. Today it writes the last store of the state cell. The write is kept if the state cell is repaired with the same inputs.`);};
-const _ss373_0 = function _spec_coverage(Generators,spec_coverageOf,queueMicrotask,onCodeChange,spec_module) {return (Generators.observe((notify) => {
+const _ss352_0 = function _anonymous(md) {return (md`- A \`Mut\` in a parameter of a parameter of a function is not removed (S4.4). A cell that takes \`(cb: (x: Mut<number[]>) => void) => void\` from another cell can write the value that the function gives to \`cb\`. By S4.10 that value is fresh or from the calling cell, because a kept function cannot capture a shared \`Mut\`. It is not decided whether S4.4 removes it. Found 2026-11-23.`);};
+const _ss353_0 = function _anonymous(md) {return (md`- A \`Mut\` in the result of a function from another language (section 11) is kept. \`lib.get().push(1)\` for a foreign \`get: () => Mut<number[]>\` is accepted, and so is a write to a \`Mut\` field of such a result. S4.4 removes a \`Mut\` only from the value that a SoundScript cell exposes. The owner ruled this out of scope (2026-11-23).`);};
+const _ss354_0 = function _anonymous(md) {return (md`- A function from another language is not a point of S4.11, and S4.12 does not check a call of one. The checker accepts a cell that gives such a function a read-only name for a \`Mut\`, or the \`Mut\` itself, and writes the \`Mut\` later in the same body. The checker does not know if the foreign function keeps the value.`);};
+const _ss355_0 = function _anonymous(md) {return (md`- \`DataView\`, \`TextEncoder\`, \`TextDecoder\` and \`Symbol\` were on the first list of allowed intrinsics (the rule list of the tutorial). The checker has no signatures for them. A read of one makes the cell unsupported, and \`new\` on one is \`[new-non-intrinsic]\`.`);};
+const _ss356_0 = function _anonymous(md) {return (md`- \`BigInt64Array\` and \`BigUint64Array\` are \`[free-name]\`. The checker has a model of the other nine typed arrays (S2.6) and not of these two. It is not decided whether they are allowed.`);};
+const _ss357_0 = function _anonymous(md) {return (md`- \`prototype\` read through the \`constructor\` of a value, such as \`[].constructor.prototype\`, makes the cell unsupported. \`[banned-member]\` (S2.7) does not reject it, and no other rule does. In a notebook module the cell is rejected (S8.2).`);};
+const _ss358_0 = function _anonymous(md) {return (md`- \`Object.assign\` onto a fresh literal (\`Object.assign({}, o)\`) and \`satisfies\` make the cell unsupported: the checker does not accept it and does not reject it. In a notebook module such a cell is rejected (S8.2).`);};
+const _ss359_0 = function _anonymous(md) {return (md`- An angle-bracket cast \`<number>e\` is \`[no-cast]\` when the module is checked without JSX. A notebook module is checked with JSX, where the cast does not parse.`);};
+const _ss360_0 = function _anonymous(md) {return (md`- The number of times that a listener cell runs again when its events cell stops and starts again (S7.5). By S8.4 it runs one time or more for each run of the events cell. \`test_spec_S7_5\` reports the count and does not assert it.`);};
+const _ss361_0 = function _anonymous(md) {return (md`- A write to a state cell while it computes again, after an input changed and before the cell has run (S6.2). Today the write goes to the state cell as it was. It is kept only if the cell runs again with the same inputs.`);};
+const _ss362_0 = function _anonymous(md) {return (md`- An \`Action\` held in a state cell (an undo stack, a current tool). The checker accepts it. The content of the state cell after the cell of the action is edited or deleted is observed, not decided.`);};
+const _ss363_0 = function _anonymous(md) {return (md`- The order of listeners in different modules. The runtime puts them in order by module name and then by position. A module with no name, such as a module made for a test, gets a random name.`);};
+const _ss364_0 = function _anonymous(md) {return (md`- An async generator as an events cell. The checker takes only a sync generator as \`Events\` (S7.1). The runtime also delivers the values of an async generator.`);};
+const _ss365_0 = function _anonymous(md) {return (md`- A type declared two times. The first is used. The second is a module-level \`[duplicate-cell]\` that does not give the line of the first.`);};
+const _ss366_0 = function _anonymous(md) {return (md`- A top-level \`declare const\` is \`[module-level]\` today (S1.4). It is not decided if an ambient declaration is correct in a module of cells.`);};
+const _ss367_0 = function _anonymous(md) {return (md`- A cell in another language read by an island of \`compile(...)\`. Today it is rejected: the name of such a cell, for example \`k\`, as an island input is \`[compile-island]\` with the message "no cell k".`);};
+const _ss368_0 = function _anonymous(md) {return (md`- \`compile(...)\` and \`pool\` outside S2.5 and S8.7. The checker has three rules for them that no statement gives: \`[compile-island]\` (an island that is not a set of ok, synchronous cells), \`[compile-options]\` (options other than \`{ runtime?: Pool }\`) and \`[compile-boundary]\` (an island input that cannot be sent to a worker, such as a function).`);};
+const _ss369_0 = function _anonymous(md) {return (md`- A dependency cycle that goes through a cell in another language. The checker gets only the names of those cells, not their inputs, so it cannot see such a cycle.`);};
+const _ss370_0 = function _anonymous(md) {return (md`- A DOM node from another language put in JSX.`);};
+const _ss371_0 = function _anonymous(md) {return (md`- A listener while an input of its events cell throws. The events cell does not run again. A listener that waited for that run continues to get the values of the old generator until the listener cell runs again or is deleted (measured 2026-11-20: 30 values in 30 rounds).`);};
+const _ss372_0 = function _anonymous(md) {return (md`- The requests that an async cell makes when its input changes while it waits. The Runtime runs only the latest input after the pending one. Thus a request can be skipped, and a request whose input is a state cell can be made two times. \`spec_s6_latestWins\` and \`spec_s6_everyAnswer\` are the two ways to write a program that does not depend on this.`);};
+const _ss373_0 = function _anonymous(md) {return (md`- A handler that makes several top-level calls, such as \`onClick={() => { begin(); load(); }}\`. An event attribute takes one action, so this is not available.`);};
+const _ss374_0 = function _anonymous(md) {return (md`- A change that the user makes on the control of a view while an action call that wrote the view waits to commit. Today the commit replaces the change of the user.`);};
+const _ss375_0 = function _anonymous(md) {return (md`- The final value of a state cell when two async cells each feed a listener that writes it. Each listener writes when its fetch answers. Thus the state cell keeps the value of the response that arrived last, and that order is not specified.`);};
+const _ss376_0 = function _anonymous(md) {return (md`- JavaScript in the same page writes a value that a cell publishes when a freeze does not stop the write (S4.6, S4.8). Such a write is a write to a typed array or an \`ArrayBuffer\`, a call of a method of \`Map.prototype\` or \`Set.prototype\` that writes (\`set\`, \`add\`, \`delete\`, \`clear\`) on a published \`Map\` or \`Set\`, or a setter of \`URL.prototype\` on a published \`URL\`. The write gives no error, and a cell that reads the value sees it. The checker stops such writes in SoundScript cells only. Attack 14 (2026-11-25) records 9 such rows.`);};
+const _ss377_0 = function _anonymous(md) {return (md`- JavaScript that calls an action gives it arguments that are not checked against the types that the action declares. The run time freezes the arguments (S4.6) and checks them for a function or a promise made in a body that has not returned (S4.12). It does not check their types. The checker checks each call from a SoundScript cell. Attack 14 (2026-11-25) records 3 such rows.`);};
+const _ss378_0 = function _anonymous(md) {return (md`- An action taken before its state cell went into error, and called while the state cell is in error. Today it writes the last store of the state cell. The write is kept if the state cell is repaired with the same inputs.`);};
+const _ss379_0 = function _anonymous(md) {return (md`- The time an edit takes when it changes the type of a cell that a large module imports: the reading module is checked again on the page's thread (measured 2026-11-29: 11.9 s for an edit of \`mut\`, which the checker module imports).`);};
+const _ss380_0 = function _anonymous(md) {return (md`- An edit of an imported cell made outside the notebook's apply: the reading cells are checked again later, not in the same step.`);};
+const _ss381_0 = function _spec_coverage(Generators,spec_coverageOf,queueMicrotask,onCodeChange,spec_module) {return (Generators.observe((notify) => {
   // drawn again when a test settles and when a cell of this module is added, edited or deleted; a test that
   // has not settled is shown as running, so a hung test does not hold the table
   const status = new Map();
@@ -25161,7 +25188,7 @@ const _ss373_0 = function _spec_coverage(Generators,spec_coverageOf,queueMicrota
   redraw();
   return onCodeChange(({ variable, previous }) => { if ((variable ?? previous)?._module === spec_module) redraw(); });
 }));};
-const _ss374_0 = function _spec_coverageOf(runtime,spec_module) {return ((status, redraw) => {
+const _ss382_0 = function _spec_coverageOf(runtime,spec_module) {return ((status, redraw) => {
   // statements are the **S<n>.<m>** marks in this module's cells; a test names the statements it checks
   // (test_spec_S1_2 checks S1.2); a test passes if its value resolves. status: name -> { definition, state }
   const vars = [...runtime._variables].filter((v) => v._module === spec_module);
@@ -25190,8 +25217,8 @@ const _ss374_0 = function _spec_coverageOf(runtime,spec_module) {return ((status
   const unknown = [...names].flatMap(([n, ids]) => ids.filter((id) => !statements.has(id)).map((id) => `${n} (${id})`));
   return { rows, unknown };
 });};
-const _ss375_0 = function _spec_module(thisModule) {return (thisModule());};
-const _ss375_1 = (G, _) => G.input(_);
+const _ss383_0 = function _spec_module(thisModule) {return (thisModule());};
+const _ss383_1 = (G, _) => G.input(_);
 
 export default function define(runtime, observer) {
   const main = runtime.module();
@@ -25575,11 +25602,17 @@ export default function define(runtime, observer) {
   $def("_ss314_0", null, ["md"], _ss314_0);
   $def("_ss315_0", null, ["md"], _ss315_0);
   $def("_ss316_0", null, ["md"], _ss316_0);
-  $def("_ss317_0", "s11_rows", [], _ss317_0);
-  $def("_ss318_0", "viewof s11_level", ["Inputs"], _ss318_0);
-  $def("_ss318_1", "s11_level", ["Generators","viewof s11_level"], _ss318_1);
-  $def("_ss319_0", "s11_measure", [], _ss319_0);
-  $def("_raw320", "s11_raw_area", [], _raw320);
+  $def("_ss317_0", null, ["md"], _ss317_0);
+  $def("_ss318_0", null, ["md"], _ss318_0);
+  $def("_ss319_0", null, ["md"], _ss319_0);
+  $def("_ss320_0", null, ["md"], _ss320_0);
+  $def("_ss321_0", null, ["md"], _ss321_0);
+  $def("_ss322_0", null, ["md"], _ss322_0);
+  $def("_ss323_0", "s11_rows", [], _ss323_0);
+  $def("_ss324_0", "viewof s11_level", ["Inputs"], _ss324_0);
+  $def("_ss324_1", "s11_level", ["Generators","viewof s11_level"], _ss324_1);
+  $def("_ss325_0", "s11_measure", [], _ss325_0);
+  $def("_raw326", "s11_raw_area", [], _raw326);
   $def("_ss_$ss$type$S11Row", "$ss$type$S11Row", [], _ss_$ss$type$S11Row);
   $def("_ss_s11_total", "s11_total", ["ss_out","ss_cross","s11_rows"], _ss_s11_total);
   $def("_ss_s11_area", "s11_area", ["ss_out","ss_cross","s11_raw_area"], _ss_s11_area);
@@ -25589,35 +25622,29 @@ export default function define(runtime, observer) {
   $def("_ss_s11_late_twice", "s11_late_twice", ["ss_rejected","ss_release"], _ss_s11_late_twice);
   $def("_ss_$ss$type$S11Measure", "$ss$type$S11Measure", [], _ss_$ss$type$S11Measure);
   $def("_ss_s11_measured", "s11_measured", ["ss_out","ss_cross","s11_measure"], _ss_s11_measured);
-  $def("_ss322_0", "spec_rejects_11", [], _ss322_0);
-  $def("_ss323_0", "spec_rejects_11_view", ["spec_shown","spec_rejectsTable","spec_rejects_11"], _ss323_0);
-  $def("_ss324_0", "spec_load", ["runtime","ss_instances","soundscript","ss_outside","ss_moduleName","realize"], _ss324_0);
-  $def("_ss325_0", "test_spec_S11_1", ["spec_shown","spec_okCellsWith","spec_rulesOf","spec_module","spec_rejectsFor"], _ss325_0);
-  $def("_ss326_0", "test_spec_S11_2", ["spec_shown","spec_rejectsFor"], _ss326_0);
-  $def("_ss327_0", "test_spec_S11_3", ["spec_shown","spec_okCellsWith","spec_rejectsFor"], _ss327_0);
-  $def("_ss328_0", "test_spec_S11_3_recursive", ["spec_shown","spec_okCellsWith"], _ss328_0);
-  $def("_ss329_0", "test_spec_S11_4", ["spec_shown","spec_load","spec_module"], _ss329_0);
-  $def("_ss330_0", "test_spec_S11_4_cycle", ["spec_shown","spec_load"], _ss330_0);
-  $def("_ss331_0", "test_spec_S11_4_function", ["spec_shown","spec_load","spec_is"], _ss331_0);
-  $def("_ss332_0", "test_spec_S11_4_function_reject", ["spec_shown","spec_load","spec_is"], _ss332_0);
-  $def("_ss333_0", "test_spec_S11_5_function_this", ["spec_shown","spec_load","spec_is"], _ss333_0);
-  $def("_ss334_0", "test_spec_S11_5", ["spec_shown","spec_load"], _ss334_0);
-  $def("_ss335_0", "test_spec_S11_5_recursive", ["spec_shown","spec_load"], _ss335_0);
-  $def("_ss336_0", "test_spec_S11_5_function", ["spec_shown","spec_load","spec_is","spec_module"], _ss336_0);
-  $def("_ss337_0", "test_spec_S11_6_function", ["spec_shown","spec_load"], _ss337_0);
-  $def("_ss338_0", "test_spec_S11_6", ["spec_shown","spec_load","runtime","spec_runs"], _ss338_0);
-  $def("_ss339_0", "test_spec_S11_7", ["spec_shown","runtime","spec_module","spec_load","spec_is","ss_outside","spec_flush","spec_rejectsFor"], _ss339_0);
-  $def("_ss340_0", "test_spec_S11_8", ["spec_shown","spec_module","soundscript","Event"], _ss340_0);
-  $def("_ss341_0", "test_spec_S11_8_object", ["spec_shown","EventTarget","spec_load","Event","spec_flush","spec_is"], _ss341_0);
-  $def("_ss342_0", "test_spec_S11_9", ["spec_shown","soundscript","spec_okCellsWith","spec_rejectsFor"], _ss342_0);
-  $def("_ss343_0", "test_spec_S11_10", ["spec_shown","runtime","spec_module","soundscript","ss_language"], _ss343_0);
-  $def("_ss344_0", "test_spec_S11_11", ["spec_shown","spec_load","spec_is"], _ss344_0);
-  $def("_ss345_0", null, ["md"], _ss345_0);
-  $def("_ss346_0", null, ["md"], _ss346_0);
-  $def("_ss347_0", null, ["md"], _ss347_0);
-  $def("_ss348_0", null, ["md"], _ss348_0);
-  $def("_ss349_0", null, ["md"], _ss349_0);
-  $def("_ss350_0", null, ["md"], _ss350_0);
+  $def("_ss328_0", "spec_rejects_11", [], _ss328_0);
+  $def("_ss329_0", "spec_rejects_11_view", ["spec_shown","spec_rejectsTable","spec_rejects_11"], _ss329_0);
+  $def("_ss330_0", "spec_load", ["runtime","ss_instances","soundscript","ss_outside","ss_moduleName","realize"], _ss330_0);
+  $def("_ss331_0", "test_spec_S11_1", ["spec_shown","spec_okCellsWith","spec_rulesOf","spec_module","spec_rejectsFor"], _ss331_0);
+  $def("_ss332_0", "test_spec_S11_2", ["spec_shown","spec_rejectsFor"], _ss332_0);
+  $def("_ss333_0", "test_spec_S11_3", ["spec_shown","spec_okCellsWith","spec_rejectsFor"], _ss333_0);
+  $def("_ss334_0", "test_spec_S11_3_recursive", ["spec_shown","spec_okCellsWith"], _ss334_0);
+  $def("_ss335_0", "test_spec_S11_4", ["spec_shown","spec_load","spec_module"], _ss335_0);
+  $def("_ss336_0", "test_spec_S11_4_cycle", ["spec_shown","spec_load"], _ss336_0);
+  $def("_ss337_0", "test_spec_S11_4_function", ["spec_shown","spec_load","spec_is"], _ss337_0);
+  $def("_ss338_0", "test_spec_S11_4_function_reject", ["spec_shown","spec_load","spec_is"], _ss338_0);
+  $def("_ss339_0", "test_spec_S11_5_function_this", ["spec_shown","spec_load","spec_is"], _ss339_0);
+  $def("_ss340_0", "test_spec_S11_5", ["spec_shown","spec_load"], _ss340_0);
+  $def("_ss341_0", "test_spec_S11_5_recursive", ["spec_shown","spec_load"], _ss341_0);
+  $def("_ss342_0", "test_spec_S11_5_function", ["spec_shown","spec_load","spec_is","spec_module"], _ss342_0);
+  $def("_ss343_0", "test_spec_S11_6_function", ["spec_shown","spec_load"], _ss343_0);
+  $def("_ss344_0", "test_spec_S11_6", ["spec_shown","spec_load","runtime","spec_runs"], _ss344_0);
+  $def("_ss345_0", "test_spec_S11_7", ["spec_shown","runtime","spec_module","spec_load","spec_is","ss_outside","spec_flush","spec_rejectsFor"], _ss345_0);
+  $def("_ss346_0", "test_spec_S11_8", ["spec_shown","spec_module","soundscript","Event"], _ss346_0);
+  $def("_ss347_0", "test_spec_S11_8_object", ["spec_shown","EventTarget","spec_load","Event","spec_flush","spec_is"], _ss347_0);
+  $def("_ss348_0", "test_spec_S11_9", ["spec_shown","soundscript","spec_okCellsWith","spec_rejectsFor"], _ss348_0);
+  $def("_ss349_0", "test_spec_S11_10", ["spec_shown","runtime","spec_module","soundscript","ss_language"], _ss349_0);
+  $def("_ss350_0", "test_spec_S11_11", ["spec_shown","spec_load","spec_is"], _ss350_0);
   $def("_ss351_0", null, ["md"], _ss351_0);
   $def("_ss352_0", null, ["md"], _ss352_0);
   $def("_ss353_0", null, ["md"], _ss353_0);
@@ -25640,10 +25667,18 @@ export default function define(runtime, observer) {
   $def("_ss370_0", null, ["md"], _ss370_0);
   $def("_ss371_0", null, ["md"], _ss371_0);
   $def("_ss372_0", null, ["md"], _ss372_0);
-  $def("_ss373_0", "spec_coverage", ["Generators","spec_coverageOf","queueMicrotask","onCodeChange","spec_module"], _ss373_0);
-  $def("_ss374_0", "spec_coverageOf", ["runtime","spec_module"], _ss374_0);
-  $def("_ss375_0", "viewof spec_module", ["thisModule"], _ss375_0);
-  $def("_ss375_1", "spec_module", ["Generators","viewof spec_module"], _ss375_1);
+  $def("_ss373_0", null, ["md"], _ss373_0);
+  $def("_ss374_0", null, ["md"], _ss374_0);
+  $def("_ss375_0", null, ["md"], _ss375_0);
+  $def("_ss376_0", null, ["md"], _ss376_0);
+  $def("_ss377_0", null, ["md"], _ss377_0);
+  $def("_ss378_0", null, ["md"], _ss378_0);
+  $def("_ss379_0", null, ["md"], _ss379_0);
+  $def("_ss380_0", null, ["md"], _ss380_0);
+  $def("_ss381_0", "spec_coverage", ["Generators","spec_coverageOf","queueMicrotask","onCodeChange","spec_module"], _ss381_0);
+  $def("_ss382_0", "spec_coverageOf", ["runtime","spec_module"], _ss382_0);
+  $def("_ss383_0", "viewof spec_module", ["thisModule"], _ss383_0);
+  $def("_ss383_1", "spec_module", ["Generators","viewof spec_module"], _ss383_1);
   main.define("module @tomlarkworthy/soundscript", [], async () => runtime.module((await import("/@tomlarkworthy/soundscript.js?v=4")).default));
   main.define("soundscript", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("soundscript", _));
   main.define("ss_instances", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_instances", _));
