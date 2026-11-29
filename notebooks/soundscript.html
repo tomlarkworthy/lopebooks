@@ -17851,7 +17851,9 @@ const _ss31_0 = function _ss_lintPort(ss_memoStamp,ss_lintPortMain,invalidation,
   const warm = () => { if (!W && !control.off && inStep()) start(); };
   // a test's view of a variable of the worker: f is called with each value it takes (structured-cloned)
   const watch = (module, name, f) => { watchers.set(name, f); start()?.worker.postMessage({ t: "watch", module, name }); };
-  return { check, define, warm, watch, stats, control, usable: () => !control.off && inStep() && !(W && W.failed), restart: () => { if (W) fail(W, "restarted"); W = null; } };
+  // no request computing or waiting (a worker not started has none)
+  const idle = () => !W || (!W.busy && !W.queue.length);
+  return { check, define, warm, watch, idle, stats, control, usable: () => !control.off && inStep() && !(W && W.failed), restart: () => { if (W) fail(W, "restarted"); W = null; } };
 };
 const _ss32_0 = function _ss_lintPortMain(self,Response,DecompressionStream) {return (function lintPortMain() {
   // the lint worker's script (ss_lintPort); it is this function's text, so it takes nothing from the page
@@ -18279,7 +18281,7 @@ const _ss41_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   const tuning = { workerFrom: 300 };
   const big = (module) => !!module && ss_moduleCells(module).length >= tuning.workerFrom;
   // where applies and recompiles were checked and compiled
-  const counts = { apply: { worker: 0, main: 0 }, recompile: { worker: 0, main: 0, skipped: 0 }, types: 0 };
+  const counts = { apply: { worker: 0, main: 0 }, recompile: { worker: 0, main: 0, skipped: 0 }, types: 0, warm: 0 };
   const applyInWorker = async (source, variables, cell) => {
     const P = prep(source, variables, cell), keys = () => ss_moduleCells(P.module).map((c) => c.key);
     if (P.q.takesOther || !big(P.module)) return null;
@@ -18434,6 +18436,17 @@ const _ss41_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     counts.types++;
     return true;
   };
+  // warm-up: at idle after load, while the worker has no request, one check of the checker in the worker (its types).
+  // The worker's first check of the checker runs code not run before (about 1.5 s more); this one takes that cost
+  // off the first check an editor asks for
+  const later = (f) => (typeof globalThis.requestIdleCallback === "function" ? globalThis.requestIdleCallback(f) : globalThis.setTimeout(f, 0));
+  // force (a test): also when the checker's types are known
+  const warmUp = (force = false) => {
+    if (!ss_lintPort.usable() || (!force && cachedTypes(ss_checkerModule, defsOf(ss_checkerModule)))) return Promise.resolve(false);
+    if (!ss_lintPort.idle()) return new Promise((res) => later(() => res(warmUp(force))));
+    return typesInWorker(ss_checkerModule).then((ok) => { counts.warm += ok ? 1 : 0; return ok; });
+  };
+  later(() => warmUp());
   const typesOf = (module) => {
     if (!module) return new Map();
     const defs = defsOf(module);
@@ -18621,6 +18634,7 @@ const _ss41_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     counts,
     tuning,
     typesInWorker,
+    warmUp,
     recompile,
     settle,
     highlight: (text) => ss_highlight(text),
