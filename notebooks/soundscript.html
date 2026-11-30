@@ -19801,7 +19801,7 @@ const _ss29_0 = function _ss_keepEntry() {return ((def, name, entry) => {
   // a cell's entry on its compiled definition function (ss_memo); a frozen function keeps none
   try { Object.defineProperty(def, Symbol.for("soundscript.incr.entry"), { value: { name, entry }, configurable: true, writable: true }); } catch {}
 });};
-const _ss30_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,soundscript,ss_keyOf,ss_isSs,ss_moduleCells,ss_memo,ss_moduleName,runtime,ss_outsideNames) {
+const _ss30_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,soundscript,ss_keyOf,ss_isSs,ss_moduleCells,ss_memo,ss_moduleName,runtime,ss_outsideNames,globalThis) {
   // the module's cells in other languages (Observable JavaScript, raw, imports), by name, sorted: a
   // SoundScript cell may take one through an annotated parameter, checked when its value crosses.
   // view: the module also has viewof <name> (a view, or an imported state cell's handle), so the cell can
@@ -19892,7 +19892,9 @@ const _ss30_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
       const stub = !imp && v._inputs.length === 2 && v._inputs[1]._name === "@variable" && String(v._inputs[0]._name).startsWith("module ") ? { module: moduleNamed(v._inputs[0]._name.slice(7)), cell: soundscript.importedCellOf(String(v._definition)) } : null;
       return { name: v._name, inputs: stub ? [] : v._inputs.map((i) => i._name), definition: String(v._definition), ss: ss_isSs(v), from: imp && imp._module !== m ? { module: imp._module, cell: imp._name } : stub?.module && stub.cell ? stub : null };
     }),
-    stampOf: (m) => [...m._scope.values()].filter((v) => !String(v._name).startsWith("dynamic ")).map((v) => v._definition),
+    // after: during an apply the record is made again for the texts it stores (their types; the inputs, shell and
+    // edges are still the stored variables', until the lifecycle's settle after the edit)
+    stampOf: (m) => [after.get(m) ?? null, ...[...m._scope.values()].filter((v) => !String(v._name).startsWith("dynamic ")).map((v) => v._definition)],
     typesOf: (m) => { const r = [...m._scope.values()].some(ss_isSs) ? checkOf(m) : null; return { types: r?.exports?.types ?? new Map(), decls: r?.exports?.decls ?? new Map() }; },
   });
   const moduleNamed = (name) => { for (const [n, m] of runtime.mains ?? []) if (n === name) return m; return ss_module._scope.get(`module ${name}`)?._value ?? null; };
@@ -19907,6 +19909,33 @@ const _ss30_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
     finally { stack.pop(); }
   };
   // the modules with a plain import of a cell of module, which a change of module checks again
+  // instantiate recheck: the modules whose SoundScript cells instantiate a module read its record as an importer reads
+  // a cell. index(): module name -> those modules, read on the compiled definitions (which keep the instantiate call),
+  // once per definition function. A cell compiled as rejected keeps no call: it is not found. An engine session's own
+  // module (ss_lintEngine, "~lint-…") is not one: it is made against the record of its start
+  const namesOf = new WeakMap();
+  // a definition not SoundScript is remembered as none, so a pass reads no text it has read before
+  const read = (v) => { let ns = namesOf.get(v._definition); if (ns === undefined) namesOf.set(v._definition, (ns = ss_isSs(v) ? soundscript.instantiatedModules([String(v._definition)]) : [])); return ns; };
+  // the index reads only SoundScript definitions, so it is kept until one changes (indexStale, from the lifecycle):
+  // a JavaScript redefinition costs no pass
+  let indexed = null;
+  outside.indexStale = () => { indexed = null; };
+  outside.index = () => {
+    if (indexed) return indexed;
+    const by = new Map();
+    for (const v of runtime._variables) if (typeof v._definition === "function") for (const n of read(v)) { if (!by.has(n)) by.set(n, new Set()); by.get(n).add(v._module); }
+    return (indexed = by);
+  };
+  // f(index) once every definition is read: the unread ones in idle slices (cold, the page's ~5,800 variables take
+  // about 150 ms, which at load was one long task)
+  const idle = (g) => (typeof globalThis.requestIdleCallback === "function" ? globalThis.requestIdleCallback(g) : globalThis.setTimeout(() => g({ timeRemaining: () => 8 }), 0));
+  outside.indexSoon = (f) => {
+    const vs = indexed ? [] : [...runtime._variables].filter((v) => typeof v._definition === "function" && !namesOf.has(v._definition));
+    const step = (d) => { while (vs.length && d.timeRemaining() > 2) read(vs.pop()); if (vs.length) idle(step); else f(outside.index()); };
+    if (vs.length) idle(step); else f(outside.index());
+  };
+  outside.instantiatorsOf = (module, by = outside.index()) => new Set([...(by.get(ss_moduleName(module)) ?? [])].filter((m) => m !== module && !ss_moduleName(m).startsWith("~lint-")));
+  outside.readersOf = (module, by) => new Set([...outside.consumersOf(module), ...outside.instantiatorsOf(module, by)]);
   outside.consumersOf = (module) => new Set([...runtime._variables].filter((v) => sourceOf(v)?.from === module).map((v) => v._module));
   // a variable, or a snapshot of one (onCodeChange's previous), that is a named import (module.value's own reader has no name)
   // the module an import record names, and the texts apply is about to store in a module
@@ -20306,7 +20335,7 @@ const _ss43_0 = function _ss_instance(runtime,ss_isSs,realize,ss_instances,ss_mo
   invalidation.then(() => { cancels.forEach((c) => c()); for (const v of [...runtime._variables]) if (v._module === inst) { ss_deleted(v); v.delete(); } });
   return inst;
 });};
-const _ss44_0 = function _ss_lifecycle(ss_isSs,onCodeChange,ss_outside,ss_language,ss_instances,ss_deleted,queueMicrotask,soundscript,runtime,ss_moduleName,ss_keyOf,invalidation) {
+const _ss44_0 = function _ss_lifecycle(ss_isSs,queueMicrotask,soundscript,runtime,ss_language,ss_outside,onCodeChange,ss_instances,ss_deleted,ss_moduleName,ss_keyOf,invalidation) {
   // Edits made outside apply (the editor's delete button, another tool) reach a module through
   // onCodeChange, which diffs snapshots of the runtime's variables. A variable added and deleted
   // between two snapshots produces no event of its own, so on any SoundScript change the whole
@@ -20314,28 +20343,46 @@ const _ss44_0 = function _ss_lifecycle(ss_isSs,onCodeChange,ss_outside,ss_langua
   // any more are stopped (sweep). The runtime does not resolve a deleted variable's invalidation.
   const isSs = ss_isSs;
   let scheduled = false;
-  const touched = new Set();
+  const touched = new Set(), redefined = new Set();
+  // ss: a SoundScript variable or an outside name changed, so sweep and the listener order run; a JavaScript
+  // redefinition alone only looks for modules that instantiate its module (none: no more work)
+  let ssChanged = false;
+  const schedule = (ss) => {
+    ssChanged ||= ss;
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (ssChanged) {
+        soundscript.sweep(new Set([...runtime._variables].map((x) => x._value)));
+        soundscript.listenerOrderChanged();
+      }
+      ssChanged = false;
+      // a module's readers in other modules are checked again once it is settled (cross-module types), and, when its
+      // record may have changed, the modules that instantiate it (instantiate recheck)
+      const now = new Set(touched), recs = new Set([...now, ...redefined]);
+      touched.clear();
+      redefined.clear();
+      const again = (ms) => Promise.all(ms.filter((c) => !now.has(c)).map((c) => ss_language.settle(c)));
+      for (const m of now) ss_language.settle(m).then(() => again([...ss_outside.consumersOf(m)])).catch((e) => console.error(e));
+      // the instantiators once the index is read (settle is serial, so after the settles above)
+      if (recs.size) ss_outside.indexSoon((by) => { for (const m of recs) again([...ss_outside.instantiatorsOf(m, by)]).catch((e) => console.error(e)); });
+    });
+  };
   const off = onCodeChange(({ variable, previous }) => {
     const module = variable?._module ?? previous?._module;
+    // a cell redefined (a JavaScript cell given or losing /** pure */, too) may change the module's record
+    if (variable && previous && module && !ss_instances.has(module)) redefined.add(module);
     // a cell in another language added, deleted or renamed changes what its SoundScript readers check against
     // and an import made, redefined or removed changes the type a reader takes from it (cross-module types)
     const importChanged = ss_outside.isImport(variable) || ss_outside.isImport(previous);
     const outsideNamed = !isSs(variable) && !isSs(previous) && (variable?._name !== previous?._name || importChanged) && ss_language.hosts(module) && !ss_instances.has(module);
     if (outsideNamed) touched.add(module);
-    else if (!isSs(variable) && !isSs(previous)) return;
+    else if (!isSs(variable) && !isSs(previous)) { if (redefined.has(module)) schedule(false); return; }
+    ss_outside.indexStale();
     if (variable === null && !outsideNamed) ss_deleted(previous.variable);
     if (ss_language.hosts(module) && !ss_instances.has(module)) touched.add(module);
-    if (scheduled) return;
-    scheduled = true;
-    queueMicrotask(() => {
-      scheduled = false;
-      soundscript.sweep(new Set([...runtime._variables].map((x) => x._value)));
-      soundscript.listenerOrderChanged();
-      // a module's readers in other modules are checked again once it is settled (cross-module types)
-      const now = new Set(touched);
-      for (const m of now) ss_language.settle(m).then(() => Promise.all([...ss_outside.consumersOf(m)].filter((c) => !now.has(c)).map((c) => ss_language.settle(c)))).catch((e) => console.error(e));
-      touched.clear();
-    });
+    schedule(true);
   });
   // where a listener's cell is, for the order listeners of one events cell run in: its module's name
   // and its place among that module's variables, which is the order the module is saved in
@@ -20643,7 +20690,7 @@ const _ss45_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   const byModule = new WeakMap();
   const countsOf = (module) => { if (!byModule.has(module)) byModule.set(module, { apply: { worker: 0, main: 0 }, recompile: { worker: 0, main: 0, skipped: 0 }, readers: { checked: 0, skipped: 0 } }); return byModule.get(module); };
   const count = (module, part, k) => { counts[part][k]++; if (module) countsOf(module)[part][k]++; };
-  const workerTakes = (module) => big(module) && ![...ss_outside.consumersOf(module)].some((m) => m !== module);
+  const workerTakes = (module) => big(module) && ![...ss_outside.readersOf(module)].some((m) => m !== module);
   const applyInWorker = async (source, variables, cell) => {
     const P = prep(source, variables, cell), keys = () => ss_moduleCells(P.module).map((c) => c.key);
     // an apply with readers in other modules (cross-module types) takes this thread: it checks and compiles them with
@@ -20682,8 +20729,8 @@ const _ss45_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     // and each reader of module in another module, checked with the texts this edit stores (cross-module types): a
     // plain reader takes the value with no boundary, so it must not run once on a value of the type it was not checked for
     // a reader whose import records (type key, status) the edit leaves as they were compiles as before: skipped
-    const readers = [], recs = (m) => JSON.stringify(ss_outside(m).flatMap((o) => (o.imp ? [[o.name, o.imp.key ?? null, o.imp.why ?? null]] : [])));
-    const others = [...ss_outside.consumersOf(module)].filter((m) => m !== module), was = new Map(others.map((m) => [m, recs(m)]));
+    const readers = [], recs = (m) => JSON.stringify(ss_outside(m).flatMap((o) => (o.imp ? [[o.name, o.imp.key ?? null, o.imp.why ?? null]] : o.mod ? [[o.name, o.mod.key]] : [])));
+    const others = [...ss_outside.readersOf(module)].filter((m) => m !== module), was = new Map(others.map((m) => [m, recs(m)]));
     ss_outside.after.set(module, r.texts);
     try {
       for (const m of others) {
@@ -21335,7 +21382,52 @@ const _ss65_0 = async function _test_ss_typed_import_plain(ss_tests_on,runtime,s
     for (const v of [...runtime._variables]) if (all.has(v._module) || v._module?._source != null && all.has(v._module._source)) { soundscript.release(v._value); v.delete(); }
   }
 };
-const _ss66_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAttachmentsMap,FileAttachment,runtime,soundscript,ss_language,ss_check,exporterRoundTrip,ss_runtimeModule,exportModuleJS) {
+const _ss66_0 = async function _test_ss_engine_recheck(ss_tests_on,ss_language,runtime,soundscript,ss_runtimeModule) {
+  ss_tests_on;
+  // instantiate recheck (S12): a module that instantiates m reads m's record, as an importer reads a cell, so a change
+  // of the record compiles it again: an edit of m through apply in the edit's own step; a JavaScript cell of m given
+  // /** pure */ outside apply by the lifecycle, later. m is named through runtime.mains (instantiate takes a name)
+  const made = [], NAME = "@tomlarkworthy/soundscript-test-engine-recheck";
+  let at = "start";
+  const hang = (p) => Promise.race([p, (async () => { for (let i = 0; i < 300; i++) await new Promise((r) => requestAnimationFrame(r)); throw new Error(`hung at ${at}`); })()]);
+  const frames = async (f) => { for (let i = 0; i < 600 && !f(); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
+  const apply = async (m, t, old = []) => { at = `apply ${t}`; if (await hang(ss_language.apply(t, old, { module: { module: m } })) === undefined) throw new Error(`not stored: ${t}`); };
+  const mod = async (texts, setup = () => {}) => {
+    const m = runtime.module();
+    made.push(m);
+    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
+    setup(m);
+    for (const t of texts) await apply(m, t);
+    return m;
+  };
+  // the stored compiled form of ln: "rejected" when its check refused it
+  const lnKind = (F) => soundscript.compiledKind(String(F._scope.get("ln")?._definition))?.callee ?? null;
+  if (runtime.mains.has(NAME)) throw new Error(`${NAME} is a module of the page`);
+  try {
+    const M = await mod([], (m) => m.define("j", [], () => 1));
+    runtime.mains.set(NAME, M);
+    await apply(M, "const x = (j: number): number => j + 1;");
+    const F = await mod([`const inst = (workerEngine) => workerEngine.instantiate(${JSON.stringify(NAME)});`,
+      "const seen = (): StateCell<readonly number[]> => state<readonly number[]>([]);",
+      "const add = (seen: State<readonly number[]>) => action((v: number) => seen.update((l) => [...l, v]));",
+      "const ln = (inst, add: Action<[number]>) => on(inst.x, add);"], (m) => m.import("workerEngine", ss_runtimeModule));
+    if (lnKind(F) !== "rejected") throw new Error(`ln with j not vouched for: ${lnKind(F)}`);
+    // outside apply: j is vouched for; the lifecycle settles F after M
+    M._scope.get("j").define("j", [], () => /** pure */ 1);
+    if (!(await frames(() => lnKind(F) !== "rejected"))) throw new Error("ln was not compiled again after j was vouched for");
+    // through apply: x retyped; F is compiled again in the edit's own step (no frame between)
+    const k0 = { ...ss_language.countsOf(M).readers };
+    await apply(M, "const x = (j: number): string => String(j);", [M._scope.get("x")]);
+    if (lnKind(F) !== "rejected") throw new Error(`ln after x was retyped: ${lnKind(F)}`);
+    if (ss_language.countsOf(M).readers.checked !== k0.checked + 1) throw new Error(`readers: ${JSON.stringify(ss_language.countsOf(M).readers)}`);
+    return "a module that instantiates m is compiled again when m's record changes: a JavaScript cell of m vouched for outside apply (the lifecycle), and an edit of m through apply in its own step";
+  } finally {
+    runtime.mains.delete(NAME);
+    const all = new Set(made);
+    for (const v of [...runtime._variables]) if (all.has(v._module)) { soundscript.release(v._value); v.delete(); }
+  }
+};
+const _ss67_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAttachmentsMap,FileAttachment,runtime,soundscript,ss_language,ss_check,exporterRoundTrip,ss_runtimeModule,exportModuleJS) {
   ss_tests_on;
   // cross-module types (2026-11-29): a module with a plain reader, serialised by exporter-3 and loaded again in a
   // fresh Runtime, reads the source cell through the compiler's import, which the export writes as an import cell
@@ -21388,7 +21480,7 @@ const _ss66_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAt
     for (const k of [...files.keys()]) if (!had.has(k)) files.delete(k);
   }
 };
-const _ss67_0 = async function _test_ss_typed_import_cycle(ss_tests_on,runtime,soundscript,ss_language,ss_check,ss_moduleName) {
+const _ss68_0 = async function _test_ss_typed_import_cycle(ss_tests_on,runtime,soundscript,ss_language,ss_check,ss_moduleName) {
   ss_tests_on;
   // cross-module types (2026-11-29): two modules that read each other's cells give [import-cycle] that names both
   const made = [];
@@ -21420,7 +21512,7 @@ const _ss67_0 = async function _test_ss_typed_import_cycle(ss_tests_on,runtime,s
     for (const v of [...runtime._variables]) if (all.has(v._module) || v._module?._source != null && all.has(v._module._source)) { soundscript.release(v._value); v.delete(); }
   }
 };
-const _ss68_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_on,runtime,soundscript,ss_language,onCodeChange) {
+const _ss69_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_on,runtime,soundscript,ss_language,onCodeChange) {
   ss_tests_on;
   // a state cell deleted outside apply (the editor's delete button) while a cell with the same text lives in
   // another module: a new cell with that text starts from state(0), not from the deleted cell's state
@@ -21457,7 +21549,7 @@ const _ss68_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_
   }
 };
 const _raw_test_ss_ref_handle = async function _test_ss_ref_handle(ss_tests_on,ss_instance,ss_module) { if (ss_tests_on !== true) throw new Error("the tests are off"); let end; const done = new Promise((r) => (end = r)); try { const inst = await ss_instance(ss_module, done); const changed = async (n, from) => { for (let i = 0; i < 600; i++) { const v = await inst.value(n); if (v !== from) return v; await new Promise((r) => requestAnimationFrame(r)); } throw new Error(`${n} stayed ${from} for 600 frames`); }; const [bump, reset] = await Promise.all([inst.value("bump"), inst.value("reset")]); const v0 = await inst.value("tally"); bump(); const v1 = await changed("tally", v0); reset(); const v2 = await changed("tally", v1); if (v1 !== v0 + 1 || v2 !== 0) throw new Error(`${v0} -> ${v1} -> ${v2}`); return `${v0} -> ${v1} -> ${v2}`; } finally { end(); } };
-const _ss70_0 = function _ss_test_results(ss_tests_on,htl,tests) {
+const _ss71_0 = function _ss_test_results(ss_tests_on,htl,tests) {
   ss_tests_on;
   // a long value (an error message) is cut to one line, so the state column stays in view
   return htl.html`<div class="ss-tests">${tests({ filter: (t) => t.name.includes("@tomlarkworthy/soundscript#") })}</div>`;
@@ -21510,7 +21602,7 @@ export default function define(runtime, observer) {
   $def("_ss27_0", "ss_memoSave", ["getFileAttachmentsMap","FileAttachment","ss_moduleName","ss_moduleCells","ss_memoStore","ss_entryStamps","Response","CompressionStream","ss_memoFile","ss_memoStamp","globalThis","runtime"], _ss27_0);
   $def("_ss28_0", "ss_memoStamp", ["runtime","ss_checkerModule","ss_runtimeModule","ss_acorn","globalThis"], _ss28_0);
   $def("_ss29_0", "ss_keepEntry", [], _ss29_0);
-  $def("_ss30_0", "ss_outside", ["ss_module","ss_instances","ss_runtimeModule","soundscript","ss_keyOf","ss_isSs","ss_moduleCells","ss_memo","ss_moduleName","runtime","ss_outsideNames"], _ss30_0);
+  $def("_ss30_0", "ss_outside", ["ss_module","ss_instances","ss_runtimeModule","soundscript","ss_keyOf","ss_isSs","ss_moduleCells","ss_memo","ss_moduleName","runtime","ss_outsideNames","globalThis"], _ss30_0);
   $def("_ss31_0", "ss_engineSessions", [], _ss31_0);
   $def("_ss32_0", "ss_engineServices", ["ss_engineSessions","runtime","ss_moduleName","ss_module","soundscript","ss_outside","exportModuleJS","ss_runtimeModule","invalidation"], _ss32_0);
   $def("_ss33_0", "ss_lintEngine", ["soundscript","ss_engineServices","runtime","ss_runtimeModule","realize","ss_outside","ss_memoStore","ss_memoStamp","invalidation"], _ss33_0);
@@ -21524,7 +21616,7 @@ export default function define(runtime, observer) {
   $def("_ss41_0", "ss_instances", [], _ss41_0);
   $def("_ss42_0", "ss_deleted", ["soundscript"], _ss42_0);
   $def("_ss43_0", "ss_instance", ["runtime","ss_isSs","realize","ss_instances","ss_moduleName","soundscript","observe","ss_deleted"], _ss43_0);
-  $def("_ss44_0", "ss_lifecycle", ["ss_isSs","onCodeChange","ss_outside","ss_language","ss_instances","ss_deleted","queueMicrotask","soundscript","runtime","ss_moduleName","ss_keyOf","invalidation"], _ss44_0);
+  $def("_ss44_0", "ss_lifecycle", ["ss_isSs","queueMicrotask","soundscript","runtime","ss_language","ss_outside","onCodeChange","ss_instances","ss_deleted","ss_moduleName","ss_keyOf","invalidation"], _ss44_0);
   $def("_ss45_0", "ss_language", ["ss_isSs","ss_keyOf","soundscript","ss_moduleCells","ss_outside","ss_runtimeModule","ss_moduleName","ss_memo","ss_lintEngine","ss_lintPort","globalThis","ss_memoStamp","realize","runtime","ss_module","ss_engineServices","ss_checkerModule","ss_keepEntry","repositionSetElement","ss_deleted","ss_context","ss_check","EventTarget","Inspector","ss_highlight"], _ss45_0);
   $def("_ss46_0", "ss_registration", ["plugins","ss_language","invalidation","md"], _ss46_0);
   $def("_ss47_0", "ss_highlight", ["codemirror","lezerhighlight"], _ss47_0);
@@ -21547,11 +21639,12 @@ export default function define(runtime, observer) {
   $def("_ss63_0", "test_ss_instance_keeps_user_ids", ["ss_tests_on","ss_instance","ss_module","ss_language"], _ss63_0);
   $def("_ss64_0", "test_ss_typed_import", ["ss_tests_on","runtime","soundscript","ss_language","ss_check"], _ss64_0);
   $def("_ss65_0", "test_ss_typed_import_plain", ["ss_tests_on","runtime","soundscript","ss_language","ss_check","ss_moduleName"], _ss65_0);
-  $def("_ss66_0", "test_ss_typed_import_saved", ["ss_tests_on","getFileAttachmentsMap","FileAttachment","runtime","soundscript","ss_language","ss_check","exporterRoundTrip","ss_runtimeModule","exportModuleJS"], _ss66_0);
-  $def("_ss67_0", "test_ss_typed_import_cycle", ["ss_tests_on","runtime","soundscript","ss_language","ss_check","ss_moduleName"], _ss67_0);
-  $def("_ss68_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","runtime","soundscript","ss_language","onCodeChange"], _ss68_0);
+  $def("_ss66_0", "test_ss_engine_recheck", ["ss_tests_on","ss_language","runtime","soundscript","ss_runtimeModule"], _ss66_0);
+  $def("_ss67_0", "test_ss_typed_import_saved", ["ss_tests_on","getFileAttachmentsMap","FileAttachment","runtime","soundscript","ss_language","ss_check","exporterRoundTrip","ss_runtimeModule","exportModuleJS"], _ss67_0);
+  $def("_ss68_0", "test_ss_typed_import_cycle", ["ss_tests_on","runtime","soundscript","ss_language","ss_check","ss_moduleName"], _ss68_0);
+  $def("_ss69_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","runtime","soundscript","ss_language","onCodeChange"], _ss69_0);
   $def("_raw_test_ss_ref_handle", "test_ss_ref_handle", ["ss_tests_on","ss_instance","ss_module"], _raw_test_ss_ref_handle);
-  $def("_ss70_0", "ss_test_results", ["ss_tests_on","htl","tests"], _ss70_0);
+  $def("_ss71_0", "ss_test_results", ["ss_tests_on","htl","tests"], _ss71_0);
   main.define("module @tomlarkworthy/runtime-sdk", [], async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("runtime", _));
   main.define("realize", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("realize", _));
