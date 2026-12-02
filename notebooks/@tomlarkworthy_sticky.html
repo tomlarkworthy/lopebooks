@@ -3288,7 +3288,9 @@ The rewrite works on the cell's low-level representation: \`variable._definition
 Rules:
 - One sticky call per cell (the rewrite targets the first).
 - Values must be JSON-serializable. Large or binary state (samples, buffers) belongs in file attachments, not here.
-- The view must dispatch \`input\` when its value changes — the Observable convention, so any view that works with \`viewof\` already persists.`
+- The view must dispatch \`input\` when its value changes — the Observable convention, so any view that works with \`viewof\` already persists.
+
+\`view.stickySource\` reads the cell back as Observable source, current literal included (\`viewof cutoff = sticky(Inputs.range(…), 440)\`), for a "copy cell" button. On new.observablehq.com this is the way to keep a value: there the rewrite changes the running definition but the site's editor never sees it (checked 2026-12-02 on [data-cell](https://observablehq.com/@tomlarkworthy/data-cell)). It reads \`viewof$x\`, notebook-kit's spelling, as \`viewof x\`, and turns the compiler's \`$0\` parameters back into \`viewof x\` and \`mutable x\`.`
 )};
 const _mj06m3 = function _sticky(runtime,acorn) {return (function sticky(view, remembered) {
     if (remembered !== undefined) {
@@ -3351,6 +3353,59 @@ const _mj06m3 = function _sticky(runtime,acorn) {return (function sticky(view, r
         console.warn('sticky: persist failed', e);
       }
     };
+    // the cell as Observable source, current literal included, for "copy cell"
+    if (!Object.getOwnPropertyDescriptor(view, 'stickySource'))
+      Object.defineProperty(view, 'stickySource', {
+        configurable: true,
+        get() {
+          const self = [...runtime._variables].find(v => v._value === view);
+          if (!self)
+            return undefined;
+          const src = self._definition.toString();
+          const fnNode = acorn.parseExpressionAt(src, 0, { ecmaVersion: 'latest' });
+          const body = fnNode.body;
+          const only = body.type === 'BlockStatement' && body.body.length === 1 && body.body[0].type === 'ReturnStatement' && body.body[0].argument;
+          const node = only || body;
+          // the compiler names a viewof/mutable input $N; map it back to its source spelling
+          const spell = new Map();
+          fnNode.params.forEach((p, i) => {
+            const input = self._inputs[i]?._name?.replace(/^(viewof|mutable)\$/, '$1 ');
+            if (p.type === 'Identifier' && /^\$\d+$/.test(p.name) && input)
+              spell.set(p.name, input);
+          });
+          const edits = [];
+          const walk = (n, parent, key) => {
+            if (!n || typeof n.type !== 'string')
+              return;
+            if (n.type === 'MemberExpression' && !n.computed && n.object.type === 'Identifier' && n.property.name === 'value' && spell.get(n.object.name)?.startsWith('mutable ')) {
+              edits.push([n.start, n.end, spell.get(n.object.name)]);
+              return;
+            }
+            if (n.type === 'Identifier' && spell.has(n.name)) {
+              const isKey = (parent?.type === 'MemberExpression' && key === 'property' && !parent.computed) || (parent?.type === 'Property' && key === 'key' && !parent.computed && !parent.shorthand);
+              if (!isKey)
+                edits.push([n.start, n.end, parent?.type === 'Property' && parent.shorthand ? n.name + ': ' + spell.get(n.name) : spell.get(n.name)]);
+              return;
+            }
+            for (const k of Object.keys(n)) {
+              const c = n[k];
+              if (Array.isArray(c))
+                c.forEach(x => walk(x, n, k));
+              else if (c && typeof c.type === 'string')
+                walk(c, n, k);
+            }
+          };
+          walk(node, null, null);
+          let expr = src.slice(node.start, node.end);
+          for (const [s, e, t] of edits.sort((a, b) => b[0] - a[0]))
+            expr = expr.slice(0, s - node.start) + t + expr.slice(e - node.start);
+          if (node.type === 'ObjectExpression')
+            expr = '(' + expr + ')';
+          // notebook-kit spells viewof x as viewof$x
+          const name = self._name?.replace(/^(viewof|mutable)\$/, '$1 ');
+          return name ? name + ' = ' + expr : expr;
+        }
+      });
     // 'input' is the Observable view convention; commits are cheap and
     // idempotent (no-op when the literal already matches), so per-tick is fine
     view.addEventListener('input', commit);
@@ -3372,6 +3427,28 @@ sticky(Inputs.range([
 }))
 )};
 const _1jf7i4k = (G, _) => G.input(_);
+const _tstsrc = function _test_stickySource_is_cell_source($0){
+  const s = $0.stickySource;
+  if (!s || !s.startsWith("viewof stickyDemo = sticky(Inputs.range(")) throw new Error("got " + s);
+  if (/\breturn\b/.test(s)) throw new Error("compiled wrapper leaked: " + s);
+  return s.length + " chars";
+};
+const _tstref = async function _test_stickySource_spells_viewof_and_mutable(runtime,sticky,Inputs){
+  const m = runtime.module();
+  m.define("viewof a", [], () => Inputs.range([0, 1]));
+  m.define("mutable b", [], () => ({ value: 2 }));
+  const v = m.variable(true).define("viewof probe", ["viewof a", "mutable b"],
+    function _probe($0, $1) { return (sticky(Inputs.range([0, 9], { value: $0.value + $1.value }), 1)); });
+  try {
+    await m.value("viewof probe");
+    const want = "viewof probe = sticky(Inputs.range([0, 9], { value: viewof a.value + mutable b }), 1)";
+    const got = (await m.value("viewof probe")).stickySource;
+    if (got !== want) throw new Error("got " + got);
+    return got;
+  } finally {
+    v.delete();
+  }
+};
 const _1s73v7f = function _stickyDemoEcho(stickyDemo){return(
 `stickyDemo = ${ stickyDemo }`
 )};
@@ -3389,7 +3466,9 @@ export default function define(runtime, observer) {
   $def("_11a0udr", "demo", ["md"], _11a0udr);  
   $def("_8f9efz", "viewof stickyDemo", ["sticky","Inputs"], _8f9efz);  
   $def("_1jf7i4k", "stickyDemo", ["Generators","viewof stickyDemo"], _1jf7i4k);  
-  $def("_1s73v7f", "stickyDemoEcho", ["stickyDemo"], _1s73v7f);  
+  $def("_1s73v7f", "stickyDemoEcho", ["stickyDemo"], _1s73v7f);
+  $def("_tstsrc", "test_stickySource_is_cell_source", ["viewof stickyDemo"], _tstsrc);
+  $def("_tstref", "test_stickySource_spells_viewof_and_mutable", ["runtime","sticky","Inputs"], _tstref);  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   main.define("acorn", ["module @tomlarkworthy/acorn-8-11-3", "@variable"], (_, v) => v.import("acorn", _));
   return main;
