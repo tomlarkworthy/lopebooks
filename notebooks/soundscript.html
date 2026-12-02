@@ -20332,6 +20332,45 @@ const _sssteps_0 = function _ss_steps(runtime) {return (async (n) => {
   const cap = (async () => { for (let i = 0; i < 600 + n && !stop; i++) await new Promise((r) => requestAnimationFrame(r)); throw new Error(`the runtime stepped a generator ${k} of ${n} times`); })();
   try { await Promise.race([got, cap]); } finally { stop = true; for (const v of [...runtime._variables]) if (v._module === m) v.delete(); }
 });};
+const _sskit_0 = function _ss_scratch(runtime,soundscript,ss_language,ss_check,ss_named) {return (({ bound = false } = {}) => {
+  // a test's own modules (the kit the core's and the spec's tests share): mod makes one that hosts SoundScript (it has
+  // the rejected stub) and applies texts to it as the editor does; name gives it a name in ss_named (an engine
+  // instantiates by name; an export, which reads runtime.mains, never saves it). bound: apply and value fail after
+  // 300 frames with what was running (at), instead of hanging. dispose: the modules in reverse order (a module that
+  // instantiates another goes first), each with its instances, then the names, then the implicit variables a
+  // deletion leaves (the names a deleted cell read). The frame caps only turn a hang into a failure
+  const made = [], names = [];
+  const K = { made, at: "start" };
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  K.hang = (p) => (!bound ? p : Promise.race([p, (async () => { for (let i = 0; i < 300; i++) await frame(); throw new Error(`hung at ${K.at}`); })()]));
+  K.frames = async (f, n = 600) => { for (let i = 0; i < n && !(await f()); i++) await frame(); return f(); };
+  K.apply = async (m, t, old = []) => { K.at = `apply ${t}`; if (await K.hang(ss_language.apply(t, old, { module: { module: m } })) === undefined) throw new Error(`not stored: ${t}`); };
+  K.mod = async (texts = [], setup = () => {}) => {
+    const m = runtime.module();
+    made.push(m);
+    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
+    setup(m);
+    for (const t of texts) await K.apply(m, t);
+    return m;
+  };
+  K.name = (m, n) => {
+    if (runtime.mains.has(n) || ss_named.has(n)) throw new Error(`${n} is a module of the page`);
+    ss_named.set(n, m);
+    names.push(n);
+    return m;
+  };
+  K.value = async (m, n) => { K.at = `value ${n}`; try { return await K.hang(m.value(n)); } catch (e) { return `throws: ${e?.message ?? e}`; } };
+  K.cellOf = (m, n) => ss_check(m).result.cells.find((x) => x.name === n);
+  K.verdict = (m, n) => { const c = K.cellOf(m, n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
+  K.dispose = () => {
+    const of = (m) => (v) => v._module === m || v._module?._source === m;
+    for (const m of [...made].reverse()) for (const v of [...runtime._variables]) if (of(m)(v)) { try { soundscript.release(v._value); } catch {} v.delete(); }
+    for (const n of names) ss_named.delete(n);
+    const all = new Set(made);
+    for (let i = 0; i < 3; i++) for (const v of [...runtime._variables]) if (all.has(v._module) || all.has(v._module?._source)) v.delete();
+  };
+  return K;
+});};
 const _ss20_0 = function _ss_moduleName(runtime,ss_named) {
   // a module's name in runtime.mains, else the name it is imported under (the build compiles its cells with that
   // name); a module that is neither gets a name of its own, the same each time
@@ -22322,22 +22361,11 @@ const _ss64_0 = async function _test_ss_instance_keeps_user_ids(ss_tests_on,ss_i
     return `tagged keeps id "anon"; the copy's definition is the same text`;
   } finally { end(); }
 };
-const _ss65_0 = async function _test_ss_typed_import(ss_tests_on,runtime,soundscript,ss_language,ss_check) {
+const _ss65_0 = async function _test_ss_typed_import(ss_tests_on,ss_language,ss_scratch) {
   ss_tests_on;
+  const K = ss_scratch(), { mod, frames, value, verdict } = K;
   // cross-module types (2026-11-29): a plain import of a SoundScript cell gives its type with no annotation; an
   // import with `with` does not; an edit of the source module, or a redefinition of the import, checks the reader again
-  const made = [];
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    setup(m);
-    for (const t of texts) if (await ss_language.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  const frames = async (f) => { for (let i = 0; i < 600 && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
-  const value = async (m, n) => { try { return await m.value(n); } catch (e) { return `throws: ${e?.message ?? e}`; } };
-  const verdict = (m, n) => { const c = ss_check(m).result.cells.find((x) => x.name === n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
   const READER = "const total = (rows) => rows.reduce((a, r) => a + r.v, 0);";
   try {
     const S = await mod(["type Row = { v: number };", "const rows = (): Row[] => [{ v: 1 }, { v: 2 }];"]);
@@ -22353,30 +22381,14 @@ const _ss65_0 = async function _test_ss_typed_import(ss_tests_on,runtime,soundsc
     if (!(await frames(async () => String(await value(M, "total")).startsWith("throws")))) throw new Error(`an edit of the source was not checked again in the reader: ${verdict(M, "total")}`);
     if (verdict(M, "total").startsWith("ok")) throw new Error(`after the edit: ${verdict(M, "total")}`);
     return "a plain import is typed from its module; with `with`, a redefined import and an edit of the source the reader is checked again";
-  } finally {
-    const all = new Set(made);
-    for (const v of [...runtime._variables]) if (all.has(v._module) || v._module?._source != null && all.has(v._module._source)) { soundscript.release(v._value); v.delete(); }
-  }
+  } finally { K.dispose(); }
 };
-const _ss66_0 = async function _test_ss_typed_import_plain(ss_tests_on,runtime,soundscript,ss_language,ss_check,ss_moduleName) {
+const _ss66_0 = async function _test_ss_typed_import_plain(ss_tests_on,soundscript,ss_language,ss_moduleName,ss_scratch) {
   ss_tests_on;
+  const K = ss_scratch({ bound: true }), { mod, frames, value, verdict } = K;
   // cross-module types (2026-11-29): a plain reader of a cell of another module reads the compiler's own import of
   // that cell, with no boundary, so a function cell crosses (S11.3 would refuse its type). A redefinition of the user's
   // import does not reach the reader; an edit of the source through apply defines the reader again in the same step.
-  const made = [];
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    setup(m);
-    for (const t of texts) if ((at = `apply ${t}`) && await hang(ss_language.apply(t, [], { module: { module: m } })) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  let at = "start";
-  const hang = (p) => Promise.race([p, (async () => { for (let i = 0; i < 300; i++) await new Promise((r) => requestAnimationFrame(r)); throw new Error(`hung at ${at}`); })()]);
-  const frames = async (f) => { for (let i = 0; i < 600 && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
-  const value = async (m, n) => { at = `value ${n}`; try { return await hang(m.value(n)); } catch (e) { return `throws: ${e?.message ?? e}`; } };
-  const verdict = (m, n) => { const c = ss_check(m).result.cells.find((x) => x.name === n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
   const READER = "const six = (curried) => curried(2)(3);";
   try {
     const S = await mod(["const curried = () => (k: number) => (x: number): number => k * x;"]);
@@ -22413,35 +22425,19 @@ const _ss66_0 = async function _test_ss_typed_import_plain(ss_tests_on,runtime,s
     if (M._scope.get("six")._definition === before) throw new Error(`the reader was not defined again with the edit: ${verdict(M, "six")}`);
     if (verdict(M, "six").startsWith("ok")) throw new Error(`after the edit: ${verdict(M, "six")}`);
     return `a plain reader takes a curried function from another module with no boundary; an import with "with" keeps it; a redefined import does not reach the reader; a reader of a cell that is not ok is blocked; an edit of the source defines the reader again in the same step, on this thread (lint worker usable: ${workerUsable})`;
-  } finally {
-    const all = new Set(made);
-    for (const v of [...runtime._variables]) if (all.has(v._module) || v._module?._source != null && all.has(v._module._source)) { soundscript.release(v._value); v.delete(); }
-  }
+  } finally { K.dispose(); }
 };
-const _ss67_0 = async function _test_ss_engine_recheck(ss_tests_on,ss_language,runtime,soundscript,ss_runtimeModule,ss_named) {
+const _ss67_0 = async function _test_ss_engine_recheck(ss_tests_on,ss_language,soundscript,ss_runtimeModule,ss_scratch) {
   ss_tests_on;
+  const K = ss_scratch({ bound: true }), { frames, apply, mod } = K;
   // instantiate recheck (S12): a module that instantiates m reads m's record, as an importer reads a cell, so a change
   // of the record compiles it again: an edit of m through apply in the edit's own step; a JavaScript cell of m given
   // /** pure */ outside apply by the lifecycle, later. m is named through ss_named (instantiate takes a name)
-  const made = [], NAME = "@tomlarkworthy/soundscript-test-engine-recheck";
-  let at = "start";
-  const hang = (p) => Promise.race([p, (async () => { for (let i = 0; i < 300; i++) await new Promise((r) => requestAnimationFrame(r)); throw new Error(`hung at ${at}`); })()]);
-  const frames = async (f) => { for (let i = 0; i < 600 && !f(); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
-  const apply = async (m, t, old = []) => { at = `apply ${t}`; if (await hang(ss_language.apply(t, old, { module: { module: m } })) === undefined) throw new Error(`not stored: ${t}`); };
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    setup(m);
-    for (const t of texts) await apply(m, t);
-    return m;
-  };
+  const NAME = "@tomlarkworthy/soundscript-test-engine-recheck";
   // the stored compiled form of ln: "rejected" when its check refused it
   const lnKind = (F) => soundscript.compiledKind(String(F._scope.get("ln")?._definition))?.callee ?? null;
-  if (runtime.mains.has(NAME) || ss_named.has(NAME)) throw new Error(`${NAME} is a module of the page`);
   try {
-    const M = await mod([], (m) => m.define("j", [], () => 1));
-    ss_named.set(NAME, M);
+    const M = K.name(await mod([], (m) => m.define("j", [], () => 1)), NAME);
     await apply(M, "const x = (j: number): number => j + 1;");
     const F = await mod([`const inst = (workerEngine) => workerEngine.instantiate(${JSON.stringify(NAME)});`,
       "const seen = (): StateCell<readonly number[]> => state<readonly number[]>([]);",
@@ -22457,31 +22453,15 @@ const _ss67_0 = async function _test_ss_engine_recheck(ss_tests_on,ss_language,r
     if (lnKind(F) !== "rejected") throw new Error(`ln after x was retyped: ${lnKind(F)}`);
     if (ss_language.countsOf(M).readers.checked !== k0.checked + 1) throw new Error(`readers: ${JSON.stringify(ss_language.countsOf(M).readers)}`);
     return "a module that instantiates m is compiled again when m's record changes: a JavaScript cell of m vouched for outside apply (the lifecycle), and an edit of m through apply in its own step";
-  } finally {
-    // the modules that instantiate NAME first (their instances end), then NAME leaves the page
-    for (const v of [...runtime._variables]) if (made.includes(v._module) && v._module !== made[0]) { soundscript.release(v._value); v.delete(); }
-    ss_named.delete(NAME);
-    const all = new Set(made);
-    for (const v of [...runtime._variables]) if (all.has(v._module)) { soundscript.release(v._value); v.delete(); }
-  }
+  } finally { K.dispose(); }
 };
-const _ss68_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAttachmentsMap,FileAttachment,runtime,soundscript,ss_language,ss_check,exporterRoundTrip,ss_runtimeModule,exportModuleJS) {
+const _ss68_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAttachmentsMap,FileAttachment,runtime,soundscript,ss_language,exporterRoundTrip,ss_runtimeModule,exportModuleJS,ss_scratch) {
   ss_tests_on;
+  const K = ss_scratch(), { mod, value, cellOf, verdict } = K;
   // cross-module types (2026-11-29): a module with a plain reader, serialised by exporter-3 and loaded again in a
   // fresh Runtime, reads the source cell through the compiler's import, which the export writes as an import cell
   // the export saves the memo of the test's modules as attachments; the test takes them away again
-  const made = [], files = getFileAttachmentsMap(FileAttachment), had = new Set(files.keys());
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    setup(m);
-    for (const t of texts) if (await ss_language.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  const value = async (m, n) => { try { return await m.value(n); } catch (e) { return `throws: ${e?.message ?? e}`; } };
-  const cellOf = (m, n) => ss_check(m).result.cells.find((x) => x.name === n);
-  const verdict = (m, n) => { const c = cellOf(m, n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
+  const files = getFileAttachmentsMap(FileAttachment), had = new Set(files.keys());
   const { load, namesOf } = exporterRoundTrip;
   try {
     const S = await mod(["const curried = () => (k: number) => (x: number): number => k * x;"]);
@@ -22513,26 +22493,14 @@ const _ss68_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAt
     } finally { rt2.dispose(); }
     return `the export writes ${hidden} as an import of curried from module @me/source; loaded again in a fresh Runtime six is 6`;
   } finally {
-    const all = new Set(made);
-    for (const v of [...runtime._variables]) if (all.has(v._module) || v._module?._source != null && all.has(v._module._source)) { soundscript.release(v._value); v.delete(); }
+    K.dispose();
     for (const k of [...files.keys()]) if (!had.has(k)) files.delete(k);
   }
 };
-const _ss69_0 = async function _test_ss_typed_import_cycle(ss_tests_on,runtime,soundscript,ss_language,ss_check,ss_moduleName) {
+const _ss69_0 = async function _test_ss_typed_import_cycle(ss_tests_on,ss_moduleName,ss_scratch) {
   ss_tests_on;
+  const K = ss_scratch(), { mod, value, cellOf, verdict } = K;
   // cross-module types (2026-11-29): two modules that read each other's cells give [import-cycle] that names both
-  const made = [];
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    setup(m);
-    for (const t of texts) if (await ss_language.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  const value = async (m, n) => { try { return await m.value(n); } catch (e) { return `throws: ${e?.message ?? e}`; } };
-  const cellOf = (m, n) => ss_check(m).result.cells.find((x) => x.name === n);
-  const verdict = (m, n) => { const c = cellOf(m, n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
   try {
     // the cells first: an import first would put an implicit b in B, and the edit would be stored as "b (2)"
     const A = await mod(["const a = (b) => 1;"]), B = await mod(["const b = (a) => a;"]);
@@ -22545,25 +22513,14 @@ const _ss69_0 = async function _test_ss_typed_import_cycle(ss_tests_on,runtime,s
       if (!msg.includes(nA) || !msg.includes(nB)) throw new Error(`${n}: the message names not both modules: ${msg}`);
     }
     return `a and b read each other across two modules: both [import-cycle], ${cellOf(B, "b").errors[0].msg}`;
-  } finally {
-    const all = new Set(made);
-    for (const v of [...runtime._variables]) if (all.has(v._module) || v._module?._source != null && all.has(v._module._source)) { soundscript.release(v._value); v.delete(); }
-  }
+  } finally { K.dispose(); }
 };
-const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_on,runtime,soundscript,ss_language,onCodeChange) {
+const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_on,runtime,soundscript,onCodeChange,ss_scratch) {
   ss_tests_on;
+  const K = ss_scratch(), { mod, frames } = K;
   // a state cell deleted outside apply (the editor's delete button) while a cell with the same text lives in
   // another module: a new cell with that text starts from state(0), not from the deleted cell's state
   const T = "const deletedKept = (): StateCell<number> => state(0);";
-  const made = [];
-  const mod = async (texts) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    for (const t of texts) if (await ss_language.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  const frames = async (f) => { for (let i = 0; i < 600 && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
   try {
     const twin = await mod([T]);
     await twin.value("deletedKept");
@@ -22582,9 +22539,7 @@ const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_
     const start = await b.value("deletedKept");
     if (start !== 0) throw new Error(`the new deletedKept started at ${start}, the deleted cell's state`);
     return "deletedKept set to 7 and deleted outside apply, with a twin alive: a new deletedKept starts at 0";
-  } finally {
-    for (const m of made) for (const v of [...runtime._variables]) if (v._module === m) { soundscript.release(v._value); v.delete(); }
-  }
+  } finally { K.dispose(); }
 };
 const _raw_test_ss_ref_handle = async function _test_ss_ref_handle(ss_tests_on,ss_instance,ss_module) { if (ss_tests_on !== true) throw new Error("the tests are off"); let end; const done = new Promise((r) => (end = r)); try { const inst = await ss_instance(ss_module, done); const changed = async (n, from) => { for (let i = 0; i < 600; i++) { const v = await inst.value(n); if (v !== from) return v; await new Promise((r) => requestAnimationFrame(r)); } throw new Error(`${n} stayed ${from} for 600 frames`); }; const [bump, reset] = await Promise.all([inst.value("bump"), inst.value("reset")]); const v0 = await inst.value("tally"); bump(); const v1 = await changed("tally", v0); reset(); const v2 = await changed("tally", v1); if (v1 !== v0 + 1 || v2 !== 0) throw new Error(`${v0} -> ${v1} -> ${v2}`); return `${v0} -> ${v1} -> ${v2}`; } finally { end(); } };
 const _ss72_0 = function _ss_test_results(ss_tests_on,htl,tests) {
@@ -22632,6 +22587,7 @@ export default function define(runtime, observer) {
   $def("_ss19_0", "ss_keyOf", ["soundscript"], _ss19_0);
   $def("_ssnamed_0", "ss_named", [], _ssnamed_0);
   $def("_sssteps_0", "ss_steps", ["runtime"], _sssteps_0);
+  $def("_sskit_0", "ss_scratch", ["runtime","soundscript","ss_language","ss_check","ss_named"], _sskit_0);
   $def("_ss20_0", "ss_moduleName", ["runtime","ss_named"], _ss20_0);
   $def("_ss21_0", "ss_isSs", ["soundscript"], _ss21_0);
   $def("_ss22_0", "ss_defsOf", ["ss_isSs"], _ss22_0);
@@ -22678,12 +22634,12 @@ export default function define(runtime, observer) {
   $def("_ss62_0", "test_ss_copy_keeps_its_name", ["ss_tests_on","ss_instance","ss_module","ss_moduleCells","ss_language","runtime"], _ss62_0);
   $def("_ss63_0", "test_ss_failed_apply_changes_nothing", ["ss_tests_on","runtime","ss_instance","ss_module","ss_language"], _ss63_0);
   $def("_ss64_0", "test_ss_instance_keeps_user_ids", ["ss_tests_on","ss_instance","ss_module","ss_language"], _ss64_0);
-  $def("_ss65_0", "test_ss_typed_import", ["ss_tests_on","runtime","soundscript","ss_language","ss_check"], _ss65_0);
-  $def("_ss66_0", "test_ss_typed_import_plain", ["ss_tests_on","runtime","soundscript","ss_language","ss_check","ss_moduleName"], _ss66_0);
-  $def("_ss67_0", "test_ss_engine_recheck", ["ss_tests_on","ss_language","runtime","soundscript","ss_runtimeModule","ss_named"], _ss67_0);
-  $def("_ss68_0", "test_ss_typed_import_saved", ["ss_tests_on","getFileAttachmentsMap","FileAttachment","runtime","soundscript","ss_language","ss_check","exporterRoundTrip","ss_runtimeModule","exportModuleJS"], _ss68_0);
-  $def("_ss69_0", "test_ss_typed_import_cycle", ["ss_tests_on","runtime","soundscript","ss_language","ss_check","ss_moduleName"], _ss69_0);
-  $def("_ss70_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","runtime","soundscript","ss_language","onCodeChange"], _ss70_0);
+  $def("_ss65_0", "test_ss_typed_import", ["ss_tests_on","ss_language","ss_scratch"], _ss65_0);
+  $def("_ss66_0", "test_ss_typed_import_plain", ["ss_tests_on","soundscript","ss_language","ss_moduleName","ss_scratch"], _ss66_0);
+  $def("_ss67_0", "test_ss_engine_recheck", ["ss_tests_on","ss_language","soundscript","ss_runtimeModule","ss_scratch"], _ss67_0);
+  $def("_ss68_0", "test_ss_typed_import_saved", ["ss_tests_on","getFileAttachmentsMap","FileAttachment","runtime","soundscript","ss_language","exporterRoundTrip","ss_runtimeModule","exportModuleJS","ss_scratch"], _ss68_0);
+  $def("_ss69_0", "test_ss_typed_import_cycle", ["ss_tests_on","ss_moduleName","ss_scratch"], _ss69_0);
+  $def("_ss70_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","runtime","soundscript","onCodeChange","ss_scratch"], _ss70_0);
   $def("_raw_test_ss_ref_handle", "test_ss_ref_handle", ["ss_tests_on","ss_instance","ss_module"], _raw_test_ss_ref_handle);
   $def("_ss72_0", "ss_test_results", ["ss_tests_on","htl","tests"], _ss72_0);
   main.define("module @tomlarkworthy/runtime-sdk", [], async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));
@@ -23339,7 +23295,7 @@ const _ss_onSize = function _onSize(ss_on,ss_out,ss_listen,wordSizes,storeSize,i
 const _ss_measureView = function _measureView(ss_h,ss_out,word,wordSize,measureWord) { const h = ss_h; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"const measureView = ","t":";"}*/(word/*ss:: string*/, wordSize/*ss:: number*/, measureWord/*ss:: Action<[]>*/) => (
   /*ss<"<div>\n    <button onClick={measureWord}>measure</button> <output>{word} has {wordSize} letters</output>\n  </div>"*/h("div", {}, h("button", {"onClick": measureWord}, "measure"), " ", h("output", {}, word, " has ", wordSize, " letters"))/*ss>*/
 ))(word, wordSize, measureWord), "measureView", 1); };
-const _ss26_0 = async function _test_async_click(tests_on,ss_instance,tutorial_module,invalidation,soundscript) {
+const _ss26_0 = async function _test_async_click(tests_on,ss_instance,tutorial_module,invalidation,soundscript,ss_scratch) {
   tests_on;
   // a copy whose source answers when this test opens the gate
   const copy = await ss_instance(tutorial_module, invalidation);
@@ -23349,8 +23305,7 @@ const _ss26_0 = async function _test_async_click(tests_on,ss_instance,tutorial_m
   const view = soundscript.mount(await copy.value("measureView"), null);
   // the listener is observed, so the events cell is pulled
   for (const n of ["onSize", "wordSize"]) await copy.value(n);
-  // waits are counted in animation frames until a condition holds; the cap only turns a hang into an error
-  const frames = async (f, n = 600) => { for (let i = 0; i < n && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
+  const { frames } = ss_scratch();
   try {
     view.querySelector("button").click();
     const asked = await frames(async () => (await copy.value("measureAsked")) === 1);
@@ -23907,12 +23862,11 @@ const _ss107_0 = function _runsOf(observe) {
     return c.n;
   };
 };
-const _ss108_0 = async function _test_breakout_listener(tests_on,ss_instance,breakout_module,invalidation,soundscript,ss_steps) {
+const _ss108_0 = async function _test_breakout_listener(tests_on,ss_instance,breakout_module,invalidation,soundscript,ss_steps,ss_scratch) {
   tests_on;
   // its own copy of section 9's cells: the game on the page is not played or reset
   const game = await ss_instance(breakout_module, invalidation);
-  // waits are counted in animation frames until a condition holds; the cap only turns a hung page into an error
-  const frames = async (f, n = 600) => { for (let i = 0; i < n && !f(); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
+  const { frames } = ss_scratch();
   const get = (n) => game._scope.get(n)._value;
   for (const n of ["reset", "toggle", "world", "bricks", "onTick"]) await game.value(n);
   // the clock of this copy only: other tests on the page pull generators of their own
@@ -24511,7 +24465,7 @@ export default function define(runtime, observer) {
   $def("_ss_storeSize", "storeSize", ["ss_action","ss_out","viewof wordSize"], _ss_storeSize);
   $def("_ss_onSize", "onSize", ["ss_on","ss_out","ss_listen","wordSizes","storeSize","invalidation"], _ss_onSize);
   $def("_ss_measureView", "measureView", ["ss_h","ss_out","word","wordSize","measureWord"], _ss_measureView);
-  $def("_ss26_0", "test_async_click", ["tests_on","ss_instance","tutorial_module","invalidation","soundscript"], _ss26_0);
+  $def("_ss26_0", "test_async_click", ["tests_on","ss_instance","tutorial_module","invalidation","soundscript","ss_scratch"], _ss26_0);
   $def("_ss27_0", null, ["md"], _ss27_0);
   $def("_ss28_0", "reducer_view", ["framed","soundscript","reducer_app"], _ss28_0);
   $def("_ss29_0", null, ["sourceListing","reducer_module","invalidation"], _ss29_0);
@@ -24616,7 +24570,7 @@ export default function define(runtime, observer) {
   $def("_ss105_0", "test_examples_check_as_expected", ["tests_on","soundscript","examples"], _ss105_0);
   $def("_ss106_0", "test_pool_matches_main", ["tests_on","workers_image","workers_job","band_rowOf","workers_copies"], _ss106_0);
   $def("_ss107_0", "runsOf", ["observe"], _ss107_0);
-  $def("_ss108_0", "test_breakout_listener", ["tests_on","ss_instance","breakout_module","invalidation","soundscript","ss_steps"], _ss108_0);
+  $def("_ss108_0", "test_breakout_listener", ["tests_on","ss_instance","breakout_module","invalidation","soundscript","ss_steps","ss_scratch"], _ss108_0);
   $def("_ss109_0", "test_breakout_memo", ["test_breakout_listener","ss_instance","breakout_module","invalidation","runsOf","observe","soundscript","MutationObserver"], _ss109_0);
   $def("_ss110_0", null, ["md"], _ss110_0);
   $def("_ss111_0", null, ["htl","soundscript"], _ss111_0);
@@ -24657,6 +24611,7 @@ export default function define(runtime, observer) {
   main.define("ss_roundtrip", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_roundtrip", _));
   main.define("ss_instance", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_instance", _));
   main.define("ss_steps", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_steps", _));
+  main.define("ss_scratch", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_scratch", _));
   main.define("ss_highlight", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_highlight", _));
   main.define("ss_highlightCode", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_highlightCode", _));
   main.define("ss_hl_css", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_hl_css", _));
@@ -25541,11 +25496,10 @@ const _ss33_0 = function _spec_evals(runtime,spec_runs,soundscript) {return ((mo
   const v = (n) => [...runtime._variables].find((x) => x._module === module && x._name === n);
   return spec_runs(v(soundscript.handleName(name)) ?? v(name));
 });};
-const _ss34_0 = function _spec_editor(runtime,soundscript,ss_language,ss_check,spec_runs) {return (async (texts) => {
-  // a module of its own that hosts SoundScript (it has ss_rejected), whose cells are applied and edited as the editor does (ss_language.apply);
+const _ss34_0 = function _spec_editor(soundscript,ss_language,ss_check,spec_runs,spec_modules) {return (async (texts) => {
+  // one module of the core's ss_scratch, whose cells are applied and edited as the editor does (ss_language.apply);
   // value(n) is the value, or { error } with the message it raises; dispose deletes every variable
-  const m = runtime.module();
-  m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
+  const K = spec_modules(), m = await K.mod();
   const at = { module: { module: m } };
   for (const t of texts) await ss_language.apply(t, [], at);
   const variable = (n) => m._scope.get(n);
@@ -25558,7 +25512,7 @@ const _ss34_0 = function _spec_editor(runtime,soundscript,ss_language,ss_check,s
     value: async (n) => { try { return await m.value(n); } catch (e) { return { error: e.message }; } },
     evals: (n) => spec_runs(variable(soundscript.handleName(n)) ?? variable(n)),
     text: (n) => soundscript.decompileVariable(String(variable(n)._definition)),
-    dispose: () => { for (const v of [...runtime._variables]) if (v._module === m) { soundscript.release(v._value); v.delete(); } }
+    dispose: K.dispose
   };
 });};
 const _ss35_0 = function _spec_okCellsWith(soundscript) {return ((source, outside) => {
@@ -25614,13 +25568,11 @@ const _ss41_0 = async function _test_spec_S1_6(spec_shown,soundscript,ss_languag
   if (!e.store || e.state !== "rejected" || e.defs.map((d) => soundscript.keyOfVariable(d.name)).join() !== "s1_arrow (2)" || !e.problems.some((p) => p.rule === "duplicate-cell")) throw new Error(`the edit gave store ${e.store}, ${e.state}, ${e.defs?.map((d) => d.name)}, ${JSON.stringify(e.problems)}`);
   return `${spec_rejectsFor("S1.6")}; b reads the first a; an edit naming s1_arrow is stored as s1_arrow (2), rejected`;
 };
-const _ss42_0 = async function _test_spec_S1_6_first_deleted(spec_shown,runtime,soundscript,ss_language,spec_until) {
+const _ss42_0 = async function _test_spec_S1_6_first_deleted(spec_shown,runtime,soundscript,ss_language,spec_until,spec_modules) {
   await spec_shown;
   // a module of its own, edited as the editor edits: a second dupa is stored as dupa (2); once the first is
   // deleted, the module is checked again and dupa (2) becomes dupa
-  const m = runtime.module();
-  m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-  const at = { module: { module: m } };
+  const K = spec_modules(), m = await K.mod(), at = { module: { module: m } };
   const named = () => [...runtime._variables].filter((v) => v._module === m && typeof v._name === "string" && soundscript.keyOfVariable(v._name).startsWith("dupa")).map((v) => soundscript.keyOfVariable(v._name)).sort().join(",");
   try {
     await ss_language.apply("const dupa = () => 1;", [], at);
@@ -25630,7 +25582,7 @@ const _ss42_0 = async function _test_spec_S1_6_first_deleted(spec_shown,runtime,
     if (!(await spec_until(() => named() === "dupa"))) throw new Error(`after deleting the first: ${named()}`);
     if ((await m.value("dupa")) !== 2) throw new Error("dupa is not the second cell's value");
     return "dupa (2) became dupa, with value 2, once the first dupa was deleted";
-  } finally { for (const v of [...runtime._variables]) if (v._module === m) v.delete(); }
+  } finally { K.dispose(); }
 };
 const _ss43_0 = function _test_spec_S1_7(spec_shown,spec_rejectsFor) {return (spec_shown && (spec_rejectsFor("S1.7")));};
 const _ss44_0 = async function _test_spec_S1_8(spec_shown,spec_okCells,spec_load,spec_is) {
@@ -28505,13 +28457,12 @@ const _ss348_0 = async function _test_spec_S11_9(spec_shown,soundscript,spec_okC
   if (ok !== "box:ok,n:ok,run:ok") throw new Error(ok);
   return `${spec_rejectsFor("S11.9")}; a state cell made from a function of another language is [action-capture]; one made from its result, read inside an action, is accepted`;
 };
-const _ss349_0 = async function _test_spec_S11_10(spec_shown,runtime,soundscript,ss_language,spec_until) {
+const _ss349_0 = async function _test_spec_S11_10(spec_shown,soundscript,ss_language,spec_until,spec_modules) {
   await spec_shown;
   // in a module of its own, not the spec module: an export taken while the test runs saved s11_late (or
   // s11_late_renamed) as a cell of the spec. A module the test makes is not in runtime.mains, so no export holds it,
   // and the page checks it again as it does a page module
-  const m = runtime.module();
-  m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
+  const K = spec_modules(), m = await K.mod();
   const rejected = () => soundscript.compiledKind(String(m._scope.get("s11_late_twice")?._definition))?.callee === "rejected";
   const until = spec_until;
   try {
@@ -28527,7 +28478,7 @@ const _ss349_0 = async function _test_spec_S11_10(spec_shown,runtime,soundscript
     if (!(await until(() => !rejected()))) throw new Error("s11_late_twice was not checked again when the name came back");
     late.delete();
     if (!(await until(rejected))) throw new Error("s11_late_twice was not checked again when s11_late was deleted");
-  } finally { for (const v of [...runtime._variables]) if (v._module === m) { soundscript.release(v._value); v.delete(); } }
+  } finally { K.dispose(); }
   return "in a module of the test: rejected; 42 once s11_late was added; rejected once it was renamed; 42 when renamed back; rejected once it was deleted";
 };
 const _ss350_0 = async function _test_spec_S11_11(spec_shown,spec_load,spec_is) {
@@ -28550,30 +28501,6 @@ const _ss352_0 = function _spec_xcheck(soundscript) {return ((cells, outside) =>
   const r = soundscript.checkSources({ cells, tsx: true, outside });
   const of = (n) => { const c = r.cells.find((x) => x.name === n); return { ...c, rules: [...c.errors, ...c.unsupported].map((e) => e.rule) }; };
   return { r, of };
-});};
-const _ss353_0 = function _spec_modules(runtime,soundscript,ss_language,ss_check) {return (() => {
-  // modules made for one test, each with SoundScript cells applied; dispose deletes them and every copy of them
-  const made = [];
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    made.push(m);
-    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
-    setup(m);
-    for (const t of texts) if (await ss_language.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  const value = async (m, n) => { try { return await m.value(n); } catch (e) { return `throws: ${e?.message ?? e}`; } };
-  const verdict = (m, n) => { const c = ss_check(m).result.cells.find((x) => x.name === n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
-  // the frame cap only turns a hang into a failure
-  const frames = async (f) => { for (let i = 0; i < 600 && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
-  const dispose = () => {
-    const all = new Set(made);
-    const of = (v) => all.has(v._module) || (v._module?._source != null && all.has(v._module._source));
-    for (const v of [...runtime._variables]) if (of(v)) { soundscript.release(v._value); v.delete(); }
-    // the implicit variables a deletion leaves (the names a deleted cell read)
-    for (let i = 0; i < 3; i++) for (const v of [...runtime._variables]) if (of(v)) v.delete();
-  };
-  return { mod, value, verdict, frames, dispose };
 });};
 const _ss354_0 = function _spec_xdata() {return ('type Row = { v: number };\nconst rows = (): Row[] => [{ v: 1 }];\nconst label = () => "a";\nconst bad = (): number => "x";');};
 const _ss355_0 = async function _test_spec_S11_12(spec_shown,spec_imp,spec_xdata,spec_xcheck) {
@@ -28729,56 +28656,28 @@ const _ss374_0 = function _anonymous(md) {return (md`**S12.13** An edit of a mod
 const _ss375_0 = function _anonymous(md) {return (md`These are the cells of this section. \`spec_s12\` has a module and a second module that instantiates it. Some sentences have no test on this page: the errors of S12.9, the state of a new instance (S12.10), that only the chosen engine starts (S12.11), the order between copies (S12.12) and the state that an edit keeps (S12.13). The tests of the engines outside the browser test them, but not the order between copies.`);};
 const _ss376_0 = function _spec_s12_made() {return (new Set());};
 const _ss377_0 = function _spec_engines(runtime,spec_s12_made) {return (async () => {
-  // modules for one test, named in the core's ss_named (not runtime.mains, which an export saves): instantiate takes a module by its name, and the engine reads a
-  // handle by the name of its module. use: a module that imports the three engines. watch: a listener runs only
-  // while something observes it, as a cell in view does. here: hereEngine's page engine. dispose ends the instances
-  // first, then the modules leave the page; each module is in spec_s12_made, for test_spec_S12_cleanup.
-  // The core's cells (ss, lang, check, rtm) are read when a test starts, not taken as inputs: an edit elsewhere on the
-  // page that makes one of them again does not run the S12 tests again, so no run of them is still going (with its
-  // modules on the page) after their first run settled
+  // the core's ss_scratch for one S12 test, each module in spec_s12_made (test_spec_S12_cleanup counts them): named
+  // modules (instantiate takes a module by its name, and the engine reads a handle by the name of its module); use: a
+  // module that imports the three engines; watch: a listener runs only while something observes it, as a cell in view
+  // does; here: hereEngine's page engine; edit through apply; msg: a cell's messages.
+  // The core's cells are read when a test starts, not taken as inputs: an edit elsewhere on the page that makes one of
+  // them again does not run the S12 tests again, so no run of them is still going (with its modules on the page) after
+  // their first run settled
   const core = runtime.mains.get("@tomlarkworthy/soundscript");
-  const [ss, lang, check, rtm, named0] = await Promise.all(["soundscript", "ss_language", "ss_check", "ss_runtimeModule", "ss_named"].map((n) => core.value(n)));
-  const names = [], users = [], mods = new Set();
-  const mod = async (texts, setup = () => {}) => {
-    const m = runtime.module();
-    mods.add(m);
-    spec_s12_made.add(m);
-    m.define(ss.INPUTS.rejected, [], () => ss.rejected);
-    setup(m);
-    for (const t of texts) if (await lang.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
-    return m;
-  };
-  const name = (m, n) => {
-    if (runtime.mains.has(n) || named0.has(n)) throw new Error(`${n} is a module of the page`);
-    named0.set(n, m);
-    names.push(n);
-    return m;
-  };
-  const named = async (n, texts, setup) => name(await mod(texts, setup), n);
+  const [ss, lang, check, rtm, scratch] = await Promise.all(["soundscript", "ss_language", "ss_check", "ss_runtimeModule", "ss_scratch"].map((n) => core.value(n)));
+  const K = scratch();
+  const mod = async (texts, setup) => { const m = await K.mod(texts, setup); spec_s12_made.add(m); return m; };
+  const named = async (n, texts, setup) => K.name(await mod(texts, setup), n);
   const use = async (n, texts, setup = () => {}) => {
-    const m = await mod([], (m) => { for (const e of ["hereEngine", "workerEngine", "poolEngine"]) m.import(e, rtm); setup(m); });
-    name(m, n);
-    users.push(m);
-    for (const t of texts) if (await lang.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
+    const m = K.name(await mod([], (m) => { for (const e of ["hereEngine", "workerEngine", "poolEngine"]) m.import(e, rtm); setup(m); }), n);
+    for (const t of texts) await K.apply(m, t);
     return m;
   };
-  const value = async (m, n) => { try { return await m.value(n); } catch (e) { return `throws: ${e?.message ?? e}`; } };
-  const verdict = (m, n) => { const c = check(m).result.cells.find((x) => x.name === n); return `${c.status} ${[...c.errors, ...c.unsupported].map((e) => e.rule).join(",")}`.trim(); };
-  // the frame cap only turns a hang into a failure
-  const frames = async (f) => { for (let i = 0; i < 600 && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
   const watch = (m, n) => m.variable({}).define(null, [n], (x) => x);
   const edit = (m, n, text) => lang.apply(text, [m._scope.get(n)], { module: { module: m } });
   const here = async () => [...(await rtm.value("liveEngines"))].find((e) => e.kind === "here");
-  const msg = (m, n) => check(m).result.cells.find((x) => x.name === n).errors.map((e) => e.msg).join("; ");
-  const dispose = () => {
-    for (const n of names) named0.delete(n);
-    for (const v of [...runtime._variables]) if (users.includes(v._module)) { try { ss.release(v._value); } catch {} v.delete(); }
-    for (const v of [...runtime._variables]) if (mods.has(v._module)) { try { ss.release(v._value); } catch {} v.delete(); }
-    // a deletion leaves the implicit variables of the names a deleted cell read (a builtin, @variable); they would keep
-    // the module on the page, so an export would find it
-    for (let i = 0; i < 3; i++) for (const v of [...runtime._variables]) if (mods.has(v._module)) v.delete();
-  };
-  return { ss, lang, check, rtm, mod, value, verdict, frames, named, use, watch, edit, here, msg, dispose };
+  const msg = (m, n) => K.cellOf(m, n).errors.map((e) => e.msg).join("; ");
+  return { ss, lang, check, rtm, mod, value: K.value, verdict: K.verdict, frames: K.frames, named, use, watch, edit, here, msg, dispose: K.dispose };
 });};
 const _ss378_0 = function _spec_s12_listen() {return ((module, member, type, engine = "hereEngine", inject = true) => [
   // the cells of a module that feeds n to an instance of module and keeps each value of member in seen
@@ -29061,15 +28960,22 @@ const _ss396_0 = async function _test_spec_S12_13(spec_shown,spec_engines,spec_s
     return `an edit of base reaches the instance (seen ${JSON.stringify(await X.value(U, "seen"))}) and checks nothing again; plus retyped to string makes ln ${X.verdict(U, "ln")} in the same step`;
   } finally { X.dispose(); }
 };
-const _ss397_0 = async function _test_spec_S12_cleanup(test_spec_S12_1,test_spec_S12_2,test_spec_S12_3,test_spec_S12_4,test_spec_S12_5,test_spec_S12_6,test_spec_S12_7,test_spec_S12_8,test_spec_S12_8_map,test_spec_S12_9,test_spec_S12_10,test_spec_S12_11,test_spec_S12_12,test_spec_S12_13,runtime,spec_s12_made) {
-  // after every S12 test has settled: none of their modules has a variable left, and none is named (runtime.mains or the
-  // core's ss_named)
-  await Promise.all([test_spec_S12_1, test_spec_S12_2, test_spec_S12_3, test_spec_S12_4, test_spec_S12_5, test_spec_S12_6, test_spec_S12_7,
-    test_spec_S12_8, test_spec_S12_8_map, test_spec_S12_9, test_spec_S12_10, test_spec_S12_11, test_spec_S12_12, test_spec_S12_13]);
+const _sss12settled_0 = async function _spec_s12_settled(runtime,spec_module) {
+  // every S12 test but the window tests and the cleanup has settled (found by name): the window tests run after
+  // them, as two runs at once change each other's timing
+  const tests = [...runtime._variables].filter((v) => v._module === spec_module && typeof v._name === "string" && /^test_spec_S12_\d/.test(v._name));
+  await Promise.allSettled(tests.map((v) => spec_module.value(v._name)));
+  return tests.length;
+};
+const _ss397_0 = async function _test_spec_S12_cleanup(runtime,spec_s12_made,spec_module) {
+  // after every other S12 test of the spec module has settled (found by name, so a new one is waited for too): none of
+  // their modules has a variable left, and none is named (runtime.mains or the core's ss_named)
+  const tests = [...runtime._variables].filter((v) => v._module === spec_module && typeof v._name === "string" && v._name.startsWith("test_spec_S12_") && v._name !== "test_spec_S12_cleanup");
+  await Promise.allSettled(tests.map((v) => spec_module.value(v._name)));
   const left = [...runtime._variables].filter((v) => spec_s12_made.has(v._module));
   const named = [...runtime.mains.keys(), ...(await runtime.mains.get("@tomlarkworthy/soundscript").value("ss_named")).keys()].filter((n) => n.startsWith("~spec-s12"));
   if (left.length || named.length) throw new Error(`${left.length} variables left (${[...new Set(left.map((v) => String(v._name)))].slice(0, 10).join(", ")}); named ${named.join(", ")}`);
-  return `the ${spec_s12_made.size} modules the S12 tests made have no variable left, and none is named`;
+  return `after ${tests.length} S12 tests the ${spec_s12_made.size} modules they made have no variable left, and none is named`;
 };
 const _ss398_0 = function _spec_s12_order(runtime) {return (async (X, U, module, probe = []) => {
   // the invariant: an engine gets a definition of module only once each cell of U that observes an instance of it is
@@ -29142,26 +29048,25 @@ const _ss399_0 = function _spec_s12_window(spec_engines,spec_s12_listen,spec_s12
     return `${how}: ${order.log.length} forwards, each while ln was ${[...new Set(order.log.map((r) => `${r.verdict} and compiled ${r.compiled}`))].join(", ")}; ${facts}`;
   } finally { X.dispose(); }
 });};
-const _ss400_0 = async function _test_spec_S12_window_apply_here(test_spec_S12_cleanup,spec_s12_window) {
-  // after test_spec_S12_cleanup, which counts the S12 modules left on the page
-  await test_spec_S12_cleanup;
+const _ss400_0 = async function _test_spec_S12_window_apply_here(spec_s12_window,spec_s12_settled) {
+  await spec_s12_settled;
   return spec_s12_window("hereEngine", false);
 };
-const _ss401_0 = async function _test_spec_S12_window_outside_here(test_spec_S12_cleanup,spec_s12_window) {
-  await test_spec_S12_cleanup;
+const _ss401_0 = async function _test_spec_S12_window_outside_here(spec_s12_window,spec_s12_settled) {
+  await spec_s12_settled;
   return spec_s12_window("hereEngine", true);
 };
-const _ss402_0 = async function _test_spec_S12_window_apply_worker(test_spec_S12_cleanup,spec_s12_window) {
-  await test_spec_S12_cleanup;
+const _ss402_0 = async function _test_spec_S12_window_apply_worker(spec_s12_window,spec_s12_settled) {
+  await spec_s12_settled;
   return spec_s12_window("workerEngine", false);
 };
-const _ss403_0 = async function _test_spec_S12_window_outside_worker(test_spec_S12_cleanup,spec_s12_window) {
-  await test_spec_S12_cleanup;
+const _ss403_0 = async function _test_spec_S12_window_outside_worker(spec_s12_window,spec_s12_settled) {
+  await spec_s12_settled;
   return spec_s12_window("workerEngine", true);
 };
-const _ss404_0 = async function _test_spec_S12_window_movable(test_spec_S12_cleanup,spec_s12_window) {
+const _ss404_0 = async function _test_spec_S12_window_movable(spec_s12_window,spec_s12_settled) {
+  await spec_s12_settled;
   // the control: an edit that keeps out movable reaches the instance, and add gets its value
-  await test_spec_S12_cleanup;
   return [await spec_s12_window("workerEngine", false, true), await spec_s12_window("workerEngine", true, true)].join("\n");
 };
 const _ss405_0 = function _anonymous(md) {return (md`## Not specified
@@ -29296,7 +29201,7 @@ export default function define(runtime, observer) {
   $def("_ss31_0", "spec_frames", [], _ss31_0);
   $def("_ss32_0", "spec_runs", ["observe"], _ss32_0);
   $def("_ss33_0", "spec_evals", ["runtime","spec_runs","soundscript"], _ss33_0);
-  $def("_ss34_0", "spec_editor", ["runtime","soundscript","ss_language","ss_check","spec_runs"], _ss34_0);
+  $def("_ss34_0", "spec_editor", ["soundscript","ss_language","ss_check","spec_runs","spec_modules"], _ss34_0);
   $def("_ss35_0", "spec_okCellsWith", ["soundscript"], _ss35_0);
   $def("_ss36_0", "test_spec_S1_1", ["spec_shown","spec_okCells","spec_module"], _ss36_0);
   $def("_ss37_0", "test_spec_S1_2", ["spec_shown","spec_okCells","spec_module"], _ss37_0);
@@ -29304,7 +29209,7 @@ export default function define(runtime, observer) {
   $def("_ss39_0", "test_spec_S1_4", ["spec_shown","spec_rulesOf","spec_rejectsFor"], _ss39_0);
   $def("_ss40_0", "test_spec_S1_5", ["spec_shown","spec_rejectsFor"], _ss40_0);
   $def("_ss41_0", "test_spec_S1_6", ["spec_shown","soundscript","ss_language","spec_module","spec_rejectsFor"], _ss41_0);
-  $def("_ss42_0", "test_spec_S1_6_first_deleted", ["spec_shown","runtime","soundscript","ss_language","spec_until"], _ss42_0);
+  $def("_ss42_0", "test_spec_S1_6_first_deleted", ["spec_shown","runtime","soundscript","ss_language","spec_until","spec_modules"], _ss42_0);
   $def("_ss43_0", "test_spec_S1_7", ["spec_shown","spec_rejectsFor"], _ss43_0);
   $def("_ss44_0", "test_spec_S1_8", ["spec_shown","spec_okCells","spec_load","spec_is"], _ss44_0);
   $def("_ss45_0", "test_spec_S1_10", ["spec_shown","runtime","spec_module","spec_is","soundscript","spec_rulesOf","spec_okCells","spec_rejectsFor"], _ss45_0);
@@ -29666,11 +29571,10 @@ export default function define(runtime, observer) {
   $def("_ss346_0", "test_spec_S11_8", ["spec_shown","spec_module","soundscript","Event","spec_flush"], _ss346_0);
   $def("_ss347_0", "test_spec_S11_8_object", ["spec_shown","EventTarget","spec_load","Event","spec_flush","spec_is"], _ss347_0);
   $def("_ss348_0", "test_spec_S11_9", ["spec_shown","soundscript","spec_okCellsWith","spec_rejectsFor"], _ss348_0);
-  $def("_ss349_0", "test_spec_S11_10", ["spec_shown","runtime","soundscript","ss_language","spec_until"], _ss349_0);
+  $def("_ss349_0", "test_spec_S11_10", ["spec_shown","soundscript","ss_language","spec_until","spec_modules"], _ss349_0);
   $def("_ss350_0", "test_spec_S11_11", ["spec_shown","spec_load","spec_is"], _ss350_0);
   $def("_ss351_0", "spec_imp", ["soundscript"], _ss351_0);
   $def("_ss352_0", "spec_xcheck", ["soundscript"], _ss352_0);
-  $def("_ss353_0", "spec_modules", ["runtime","soundscript","ss_language","ss_check"], _ss353_0);
   $def("_ss354_0", "spec_xdata", [], _ss354_0);
   $def("_ss355_0", "test_spec_S11_12", ["spec_shown","spec_imp","spec_xdata","spec_xcheck"], _ss355_0);
   $def("_ss356_0", "test_spec_S11_13", ["spec_shown","spec_imp","spec_xdata","spec_xcheck"], _ss356_0);
@@ -29714,14 +29618,15 @@ export default function define(runtime, observer) {
   $def("_ss394_0", "test_spec_S12_11", ["spec_shown","spec_engines","spec_s12_run","spec_s12_listen","spec_is"], _ss394_0);
   $def("_ss395_0", "test_spec_S12_12", ["spec_shown","spec_engines","spec_s12_listen","spec_is"], _ss395_0);
   $def("_ss396_0", "test_spec_S12_13", ["spec_shown","spec_engines","spec_s12_run","spec_s12_listen"], _ss396_0);
-  $def("_ss397_0", "test_spec_S12_cleanup", ["test_spec_S12_1","test_spec_S12_2","test_spec_S12_3","test_spec_S12_4","test_spec_S12_5","test_spec_S12_6","test_spec_S12_7","test_spec_S12_8","test_spec_S12_8_map","test_spec_S12_9","test_spec_S12_10","test_spec_S12_11","test_spec_S12_12","test_spec_S12_13","runtime","spec_s12_made"], _ss397_0);
+  $def("_sss12settled_0", "spec_s12_settled", ["runtime","spec_module"], _sss12settled_0);
+  $def("_ss397_0", "test_spec_S12_cleanup", ["runtime","spec_s12_made","spec_module"], _ss397_0);
   $def("_ss398_0", "spec_s12_order", ["runtime"], _ss398_0);
   $def("_ss399_0", "spec_s12_window", ["spec_engines","spec_s12_listen","spec_s12_order"], _ss399_0);
-  $def("_ss400_0", "test_spec_S12_window_apply_here", ["test_spec_S12_cleanup","spec_s12_window"], _ss400_0);
-  $def("_ss401_0", "test_spec_S12_window_outside_here", ["test_spec_S12_cleanup","spec_s12_window"], _ss401_0);
-  $def("_ss402_0", "test_spec_S12_window_apply_worker", ["test_spec_S12_cleanup","spec_s12_window"], _ss402_0);
-  $def("_ss403_0", "test_spec_S12_window_outside_worker", ["test_spec_S12_cleanup","spec_s12_window"], _ss403_0);
-  $def("_ss404_0", "test_spec_S12_window_movable", ["test_spec_S12_cleanup","spec_s12_window"], _ss404_0);
+  $def("_ss400_0", "test_spec_S12_window_apply_here", ["spec_s12_window","spec_s12_settled"], _ss400_0);
+  $def("_ss401_0", "test_spec_S12_window_outside_here", ["spec_s12_window","spec_s12_settled"], _ss401_0);
+  $def("_ss402_0", "test_spec_S12_window_apply_worker", ["spec_s12_window","spec_s12_settled"], _ss402_0);
+  $def("_ss403_0", "test_spec_S12_window_outside_worker", ["spec_s12_window","spec_s12_settled"], _ss403_0);
+  $def("_ss404_0", "test_spec_S12_window_movable", ["spec_s12_window","spec_s12_settled"], _ss404_0);
   $def("_ss405_0", null, ["md"], _ss405_0);
   $def("_ss406_0", null, ["md"], _ss406_0);
   $def("_ss407_0", null, ["md"], _ss407_0);
@@ -29774,6 +29679,7 @@ export default function define(runtime, observer) {
   main.define("realize", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("realize", _));
   main.define("onCodeChange", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("onCodeChange", _));
   main.define("spec_steps", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_steps", "spec_steps", _));
+  main.define("spec_modules", ["module @tomlarkworthy/soundscript","@variable"], (_, v) => v.import("ss_scratch", "spec_modules", _));
   main.define("observe", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("observe", _));
   main.define("module @tomlarkworthy/lopepage-urls", [], async () => runtime.module((await import("/@tomlarkworthy/lopepage-urls.js?v=4")).default));
   main.define("linkTo", ["module @tomlarkworthy/lopepage-urls","@variable"], (_, v) => v.import("linkTo", _));
