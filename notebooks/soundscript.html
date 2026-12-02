@@ -20256,6 +20256,8 @@ ss_instance(module, invalidation)      // a second, unseen copy of module's Soun
 ss_highlight(text), ss_highlightCode(node)  // TypeScript colouring as spans; an md cell's code blocks coloured
 cellListing(module, invalidation, {from, to})  // a module's cells in any registered language, as one listing
 ss_tests_on                            // pending until "run the tests" is on; test cells take it as an input
+ss_scratch({bound?})                   // a test's scratch modules: mod, apply, name, value, cellOf, verdict, frames, dispose
+ss_steps(n)                            // waits until a generator of its own has given n more values
 \`\`\``));};
 const _ss12_0 = function _ss_now() {return (() => performance.now());};
 const _ss13_0 = function _ss_random() {return (Math.random);};
@@ -20271,7 +20273,7 @@ const _ssnamed_0 = function _ss_named(){return (
 // Name lookups read runtime.mains, then this map, then "module X" variables.
 new Map()
 );};
-const _sssteps_0 = function _ss_steps(runtime) {return (async (n) => {
+const _sssteps_0 = function _ss_steps(runtime,ss_pageVars) {return (async (n) => {
   // Resolves when its own observed generator has given n more values: the runtime has stepped generators n times.
   // The frame cap only turns a hang into a failure.
   const m = runtime.module();
@@ -20280,16 +20282,22 @@ const _sssteps_0 = function _ss_steps(runtime) {return (async (n) => {
   m.variable({ fulfilled: () => { if (++k > n) reached(); } }).define(null, [], function* () { for (let i = 0; ; i++) yield i; });
   let stop = false;
   const cap = (async () => { for (let i = 0; i < 600 + n && !stop; i++) await new Promise((r) => requestAnimationFrame(r)); throw new Error(`the runtime stepped a generator ${k} of ${n} times`); })();
-  try { await Promise.race([got, cap]); } finally { stop = true; for (const v of [...runtime._variables]) if (v._module === m) v.delete(); }
+  try { await Promise.race([got, cap]); } finally { stop = true; for (const r of ss_pageVars.of(m)) r.variable.delete(); }
 });};
 const _sskit_0 = function _ss_scratch(runtime,soundscript,ss_language,ss_check,ss_named) {return (({ bound = false } = {}) => {
   // A test's own modules; name registers in ss_named, which an export (it reads runtime.mains) never saves.
   // dispose goes in reverse order: a module that instantiates another must go first.
-  // apply and value fail after 300 frames with what was running (at); the cap only turns a hang into a failure.
+  // With { bound: true }, apply and value fail after 300 frames with what was running (at).
+  // Off by default: a spec test's apply can wait for an engine to start, and in bun 300 frames take a few ms.
   const made = [], names = [];
   const K = { made, at: "start" };
   const frame = () => new Promise((r) => requestAnimationFrame(r));
-  K.hang = (p) => (!bound ? p : Promise.race([p, (async () => { for (let i = 0; i < 300; i++) await frame(); throw new Error(`hung at ${K.at}`); })()]));
+  K.hang = (p) => {
+    if (!bound) return p;
+    let done = false;
+    const cap = (async () => { for (let i = 0; i < 300 && !done; i++) await frame(); if (!done) throw new Error(`hung at ${K.at}`); })();
+    return Promise.race([p, cap]).finally(() => { done = true; });
+  };
   K.frames = async (f, n = 600) => { for (let i = 0; i < n && !(await f()); i++) await frame(); return f(); };
   K.apply = async (m, t, old = []) => { K.at = `apply ${t}`; if (await K.hang(ss_language.apply(t, old, { module: { module: m } })) === undefined) throw new Error(`not stored: ${t}`); };
   K.mod = async (texts = [], setup = () => {}) => {
@@ -20319,7 +20327,7 @@ const _sskit_0 = function _ss_scratch(runtime,soundscript,ss_language,ss_check,s
   return K;
 });};
 const _sspagevars_0 = function _ss_pageVars(runtime,ss_module) {
-  // Only place a scan reads the Runtime private fields; rows read fields on demand, so a scan makes no copies.
+  // One helper for the scans that filter a module's variables; a row reads fields on demand.
   // importOf(v): the row of the variable an import reads, else null.
   class Row {
     constructor(v) { this.variable = v; }
@@ -20336,9 +20344,11 @@ const _sspagevars_0 = function _ss_pageVars(runtime,ss_module) {
   const identity = () => ss_module._scope.get("soundscript")?._definition;
   const importOf = (v) => (v && v._definition === identity() && v._inputs.length === 1 ? row(v._inputs[0]) : null);
   return {
-    all: () => [...runtime._variables].map(row),
     of: (module) => { const out = []; for (const v of runtime._variables) if (v._module === module) out.push(row(v)); return out; },
-    scope: (module) => [...module._scope.values()].map(row),
+    scope: function* (module) { for (const v of module._scope.values()) yield row(v); },
+    // find and each reuse one row while they look, so a hot scan of the whole page makes no row per variable
+    find: (test) => { const c = new Row(null); for (const v of runtime._variables) { c.variable = v; if (test(c)) return row(v); } return null; },
+    each: (f) => { const c = new Row(null); for (const v of runtime._variables) { c.variable = v; f(c); } },
     row, importOf
   };
 };
@@ -20350,13 +20360,14 @@ const _ss20_0 = function _ss_moduleName(runtime,ss_named,ss_pageVars) {
     const by = new Map();
     for (const [n, m] of runtime.mains ?? []) by.set(m, n);
     for (const [n, m] of ss_named) if (!by.has(m)) by.set(m, n);
-    for (const r of ss_pageVars.all()) if (typeof r.name === "string" && r.name.startsWith("module ") && r.value && typeof r.value === "object" && !by.has(r.value)) by.set(r.value, r.name.slice(7));
+    ss_pageVars.each((r) => { if (typeof r.name === "string" && r.name.startsWith("module ") && r.value && typeof r.value === "object" && !by.has(r.value)) by.set(r.value, r.name.slice(7)); });
     return by;
   };
   return Object.assign((module) => {
     for (const [n, m] of runtime.mains ?? []) if (m === module) return n;
     for (const [n, m] of ss_named) if (m === module) return n;
-    for (const r of ss_pageVars.all()) if (r.value === module && typeof r.name === "string" && r.name.startsWith("module ")) return r.name.slice(7);
+    const r = ss_pageVars.find((r) => r.value === module && typeof r.name === "string" && r.name.startsWith("module "));
+    if (r) return r.name.slice(7);
     if (!unnamed.has(module)) unnamed.set(module, `~${Math.random().toString(36).slice(2, 10)}`);
     return unnamed.get(module);
   }, { all });
@@ -20670,17 +20681,17 @@ const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
   const records = soundscript.pageRecords({
     nameOf: ss_moduleName,
     // a variable made by a reference to an undefined name (implicit type 2) is not a cell
-    varsOf: (m) => withAfter(m, ss_pageVars.scope(m).filter((r) => r.type === 1).map(({ variable: v }) => {
+    varsOf: (m) => withAfter(m, [...ss_pageVars.scope(m)].filter((r) => r.type === 1).map(({ variable: v }) => {
       // an import: resolved, or not run yet (inputs "module <name>", @variable; its definition names the cell)
       const imp = ss_pageVars.importOf(v);
       const stub = !imp && v._inputs.length === 2 && v._inputs[1]._name === "@variable" && String(v._inputs[0]._name).startsWith("module ") ? { module: moduleNamed(v._inputs[0]._name.slice(7)), cell: soundscript.importedCellOf(String(v._definition)) } : null;
       return { name: v._name, inputs: stub ? [] : v._inputs.map((i) => i._name), definition: String(v._definition), ss: ss_isSs(v), from: imp && imp.module !== m ? { module: imp.module, cell: imp.name } : stub?.module && stub.cell ? stub : null };
     })),
     // during an apply, types come from the texts it stores; inputs and edges stay the stored ones until the settle
-    stampOf: (m) => [after.get(m) ?? null, afterDefs.get(m) ?? null, viaWorker(m) ? exportsFor(m) : null, ...ss_pageVars.scope(m).filter((r) => !String(r.name).startsWith("dynamic ")).map((r) => r.def)],
+    stampOf: (m) => [after.get(m) ?? null, afterDefs.get(m) ?? null, viaWorker(m) ? exportsFor(m) : null, ...[...ss_pageVars.scope(m)].filter((r) => !String(r.name).startsWith("dynamic ")).map((r) => r.def)],
     typesOf: (m) => {
       if (viaWorker(m)) { const x = exportsFor(m); if (!x) throw NO_EXPORTS; return x; }
-      const r = ss_pageVars.scope(m).some((x) => ss_isSs(x.variable)) ? checkOf(m) : null;
+      const r = [...ss_pageVars.scope(m)].some((x) => ss_isSs(x.variable)) ? checkOf(m) : null;
       return { types: r?.exports?.types ?? new Map(), decls: r?.exports?.decls ?? new Map() };
     },
   }, ss_engineSessions.records);
@@ -20723,7 +20734,7 @@ const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
   const sessionModule = (m) => { for (const x of ss_engineSessions.sessions.values()) if (x.m === m) return true; return false; };
   outside.instantiatorsOf = (module, by = outside.index()) => new Set([...(by.get(ss_moduleName(module)) ?? [])].filter((m) => m !== module && !sessionModule(m)));
   // only a computed cell counts: an import edge alone leaves the lint page's lintOnEngine uncomputed
-  outside.instantiatingVars = (m, module) => ss_pageVars.scope(m).filter((r) => r.reachable && typeof r.def === "function" && read(r.variable).includes(ss_moduleName(module))).map((r) => r.variable);
+  outside.instantiatingVars = (m, module) => [...ss_pageVars.scope(m)].filter((r) => r.reachable && typeof r.def === "function" && read(r.variable).includes(ss_moduleName(module))).map((r) => r.variable);
   outside.instantiatesOnPage = (m, module) => outside.instantiatingVars(m, module).length > 0;
   outside.readersOf = (module, by) => new Set([...outside.consumersOf(module), ...outside.instantiatorsOf(module, by)]);
   outside.consumersOf = (module) => new Set([...runtime._variables].filter((v) => sourceOf(v)?.from === module && !sessionModule(v._module)).map((v) => v._module));
@@ -20739,12 +20750,12 @@ const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
     const m = moduleNamed(n);
     if (!m) return [];
     const rec = outside.recordNamed(n);
-    return rec ? rec.cells.map((c) => c.cell) : [...new Set(ss_pageVars.scope(m).filter((r) => ss_isSs(r.variable)).map((r) => ss_keyOf(r.name)))];
+    return rec ? rec.cells.map((c) => c.cell) : [...new Set([...ss_pageVars.scope(m)].filter((r) => ss_isSs(r.variable)).map((r) => ss_keyOf(r.name)))];
   };
   // state cells read off compiled variables (no check): a state cell x compiles to viewof x, which takes state
   outside.stateCellsNamed = (n) => {
     const m = moduleNamed(n), st = soundscript.INPUTS.state;
-    return m ? ss_pageVars.scope(m).filter((r) => ss_isSs(r.variable) && String(r.name).startsWith("viewof ") && r.inputNames.includes(st)).map((r) => r.name.slice(7)) : [];
+    return m ? [...ss_pageVars.scope(m)].filter((r) => ss_isSs(r.variable) && String(r.name).startsWith("viewof ") && r.inputNames.includes(st)).map((r) => r.name.slice(7)) : [];
   };
   outside.viaWorker = viaWorker;
   outside.afterExports = afterExports;
@@ -20760,17 +20771,19 @@ const _sswait_0 = function _ss_wait() {return ({
   // Wait primitives with no timer of their own; the caller gives the scheduler.
   // coalesce: the flag clears before f runs, so a call during f asks for one more run.
   // latch(): the promise settles at the first open(value); later opens do nothing.
+  // ss_engineSessions keeps its own latch: an input would remake it, and its state must outlive the page's edits.
   coalesce: (f, schedule) => { let asked = false; return () => { if (asked) return; asked = true; schedule(() => { asked = false; f(); }); }; },
   latch: () => { let open; const promise = new Promise((r) => (open = r)); return { promise, open }; }
 });};
-const _ss33_0 = function _ss_engineSessions(ss_wait) {
+const _ss33_0 = function _ss_engineSessions() {
   // No inputs, so it outlives cells remade after load or a checker edit; a session name is never taken twice.
   // latest holds the newest soundscript and ss_outside, read at call time, so a checker edit makes no new engine.
   // ready settles when ss_outside first writes latest; an engine's sources wait for it.
   const sessions = new Map();
   let n = 0;
-  const ready = ss_wait.latch();
-  const latest = { soundscript: null, outside: null, ready: ready.promise, put: (ss, out) => { latest.soundscript = ss; latest.outside = out; ready.open(); }, instantiating: null };
+  let open = null;
+  const ready = new Promise((r) => (open = r));
+  const latest = { soundscript: null, outside: null, ready, put: (ss, out) => { latest.soundscript = ss; latest.outside = out; open(); }, instantiating: null };
   // Counts checks of the whole checker module on this thread, by reason; kept here so a checker edit keeps it.
   const onPage = { checkerOnPage: 0, why: {} };
   const countOnPage = (why) => { onPage.checkerOnPage++; onPage.why[why] = (onPage.why[why] ?? 0) + 1; };
@@ -20794,7 +20807,7 @@ const _ss34_0 = function _ss_engineServices(ss_engineSessions,runtime,ss_moduleN
       // ss_outside is not an input of this cell, so an engine computed before it waits here.
       await ss_engineSessions.latest.ready;
       const names = new Set([...(runtime.mains ?? []).keys()]);
-      for (const r of ss_pageVars.all()) if (typeof r.name === "string" && r.name.startsWith("module ")) names.add(r.name.slice(7));
+      ss_pageVars.each((r) => { if (typeof r.name === "string" && r.name.startsWith("module ")) names.add(r.name.slice(7)); });
       const modules = [...names].flatMap((n) => { const c = bytes(n); return c ? [[n, text(c)]] : []; });
       const parser = `${CK}/acorn-typescript.js.gz`, pc = bytes(parser);
       return { runtime: text(await window.lopecode.dvfBytes(RT)), modules, capsModule: ss_moduleName(ss_module),
@@ -20805,7 +20818,7 @@ const _ss34_0 = function _ss_engineServices(ss_engineSessions,runtime,ss_moduleN
       cellsOf: (n, callers) => { ss_engineSessions.latest.instantiating?.(n, callers); return out().cellsNamed(n); }, stateCellsOf: (n) => sessions.get(n)?.states ?? out().stateCellsNamed(n),
       parse: (s) => ss().parseJs(s),
       // Read off the module variables, so an instance does not parse the module's text at its start.
-      importsOf: (n) => { const m = out().moduleNamed(n); return m ? ss_pageVars.scope(m).filter((r) => r.type === 1 && String(r.name).startsWith("module ")).map((r) => r.name.slice(7)) : null; },
+      importsOf: (n) => { const m = out().moduleNamed(n); return m ? [...ss_pageVars.scope(m)].filter((r) => r.type === 1 && String(r.name).startsWith("module ")).map((r) => r.name.slice(7)) : null; },
       // A module made after load has no saved text; the exporter serialises the live module instead.
       gone: (n) => !out().moduleNamed(n),
       // Tells each listener (ss_lintEngine's sessions) when a member of an instance is in error.
@@ -20847,7 +20860,7 @@ const _ss35_0 = function _ss_sent(ss_moduleName,ss_engineServices,queueMicrotask
     const isHeld = typeof hold === "function" ? hold : (n) => hold.has(n);
     const now = new Map();
     by = ss_moduleName.all();
-    for (const r of ss_pageVars.all()) { const n = by.get(r.module); if (n !== undefined && own(r, n)) { modOf.set(n, r.module); (now.get(n) ?? now.set(n, new Map()).get(n)).set(r.name, r.variable); } }
+    ss_pageVars.each((r) => { const n = by.get(r.module); if (n !== undefined && own(r, n)) { modOf.set(n, r.module); (now.get(n) ?? now.set(n, new Map()).get(n)).set(r.name, r.variable); } });
     const out = new Map();
     out.held = new Set();
     for (const [n, vs] of now) {
@@ -20948,7 +20961,7 @@ const _ss35_0 = function _ss_sent(ss_moduleName,ss_engineServices,queueMicrotask
   const busy = () => verifying !== null || checking.size > 0;
   return { take, send, sync, lint, CK, RTM, CORE, gate, holdOf, releases, busy };
 };
-const _ss36_0 = async function _ss_lintEngine(ss_engineServices,ss_checkerModule,runtime,ss_module,ss_runtimeModule,realize,ss_memoStore,ss_memoStamp,ss_sent,invalidation) {
+const _ss36_0 = async function _ss_lintEngine(ss_engineServices,ss_checkerModule,runtime,ss_module,ss_runtimeModule,realize,ss_memoStore,ss_memoStamp,ss_sent,invalidation,ss_pageVars) {
   // Runs every lint request on an engine instance of the checker (its lintClient); bun tests have no page Runtime.
   // Reads only cells a checker or runtime edit does not remake, so the client, session and instance outlive it.
   // Such an edit reaches the instance via forwardEdit; an edit of workerEngine or its inputs still remakes it.
@@ -21039,7 +21052,7 @@ const watchOn = (watched, watchAdd: Action<[${T}]>) => on(watched.${name}, watch
     let g = () => {};
     m.variable({ pending: () => g("pending"), fulfilled: () => g("ok"), rejected: () => g("failed") }).define(null, ["lintOnEngine"], (x) => x);
     // delete each variable on its own: one delete throws (Generators builtin) and would leave the instance alive
-    const close = () => { g = () => {}; stop(); ss_engineServices.sessions.delete(mname); for (const v of [...runtime._variables]) if (v._module === m) try { v.delete(); } catch {} };
+    const close = () => { g = () => {}; stop(); ss_engineServices.sessions.delete(mname); for (const r of ss_pageVars.of(m)) try { r.variable.delete(); } catch {} };
     try { await m.value("lintOnEngine"); await m.value("showLint"); } catch (x) { close(); throw x; }
     const ask = await m.value("askLint"), store = await m.value("storeLint");
     return { ask, store, onAnswer: (h) => { f = h; }, onInstance: (h) => { g = h; }, onError: (h) => { e = h; }, close };
@@ -21115,7 +21128,7 @@ const _ss44_0 = function _ss_instance(runtime,ss_isSs,realize,ss_instances,ss_mo
   for (const n of outside) inst.define(n, [], n in own ? () => own[n] : () => module.value(n));
   const made = vars.map((v, i) => inst.define(v._name, v._inputs.map((x) => x._name), fns[i]));
   const cancels = made.map((v) => observe(v, {}));
-  invalidation.then(() => { cancels.forEach((c) => c()); for (const v of [...runtime._variables]) if (v._module === inst) { ss_deleted(v); v.delete(); } });
+  invalidation.then(() => { cancels.forEach((c) => c()); for (const { variable: v } of ss_pageVars.of(inst)) { ss_deleted(v); v.delete(); } });
   return inst;
 });};
 const _ss45_0 = function _ss_lifecycle(ss_isSs,queueMicrotask,soundscript,runtime,ss_language,ss_outside,ss_engineSessions,ss_instances,ss_deleted,onCodeChange,ss_moduleName,ss_keyOf,invalidation,ss_wait) {
@@ -21267,7 +21280,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   let verdictAt = null;
   const verdictStats = [];
   // the verdict itself: no cell of the lint page is compiled as rejected (a rejected cell reads ss_rejected)
-  const lintPageOk = () => { const lp = ss_outside.moduleNamed("@tomlarkworthy/soundscript-lint-page"); return !lp || !ss_pageVars.scope(lp).some((r) => r.inputNames.includes(soundscript.INPUTS.rejected)); };
+  const lintPageOk = () => { const lp = ss_outside.moduleNamed("@tomlarkworthy/soundscript-lint-page"); return !lp || ![...ss_pageVars.scope(lp)].some((r) => r.inputNames.includes(soundscript.INPUTS.rejected)); };
   // from the whole-check lane (its present code is verified; the held edit was not sent)
   // else, on its error, from a check on this thread; null when the stamp moved meanwhile
   const verdictExports = async (stamp) => {
@@ -22155,7 +22168,7 @@ const _ss64_0 = async function _test_ss_instance_keeps_user_ids(ss_tests_on,ss_i
 };
 const _ss65_0 = async function _test_ss_typed_import(ss_tests_on,ss_language,ss_scratch) {
   ss_tests_on;
-  const K = ss_scratch(), { mod, frames, value, verdict } = K;
+  const K = ss_scratch({ bound: true }), { mod, frames, value, verdict } = K;
   // A plain import of a SoundScript cell gives its type without annotation; a `with` import does not.
   const READER = "const total = (rows) => rows.reduce((a, r) => a + r.v, 0);";
   try {
@@ -22246,7 +22259,7 @@ const _ss67_0 = async function _test_ss_engine_recheck(ss_tests_on,ss_language,s
 };
 const _ss68_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAttachmentsMap,FileAttachment,runtime,soundscript,ss_language,exporterRoundTrip,ss_runtimeModule,exportModuleJS,ss_scratch) {
   ss_tests_on;
-  const K = ss_scratch(), { mod, value, cellOf, verdict } = K;
+  const K = ss_scratch({ bound: true }), { mod, value, cellOf, verdict } = K;
   // A plain reader, exported by exporter-3 and loaded in a fresh Runtime, reads the source through an import cell.
   // The export saves the test modules' memo as attachments; the test removes them again.
   const files = getFileAttachmentsMap(FileAttachment), had = new Set(files.keys());
@@ -22287,7 +22300,7 @@ const _ss68_0 = async function _test_ss_typed_import_saved(ss_tests_on,getFileAt
 };
 const _ss69_0 = async function _test_ss_typed_import_cycle(ss_tests_on,ss_moduleName,ss_scratch) {
   ss_tests_on;
-  const K = ss_scratch(), { mod, value, cellOf, verdict } = K;
+  const K = ss_scratch({ bound: true }), { mod, value, cellOf, verdict } = K;
   // Two modules that read each other's cells give [import-cycle] naming both.
   try {
     // the cells first: an import first would put an implicit b in B, and the edit would be stored as "b (2)"
@@ -22305,7 +22318,7 @@ const _ss69_0 = async function _test_ss_typed_import_cycle(ss_tests_on,ss_module
 };
 const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_on,runtime,soundscript,onCodeChange,ss_scratch) {
   ss_tests_on;
-  const K = ss_scratch(), { mod, frames } = K;
+  const K = ss_scratch({ bound: true }), { mod, frames } = K;
   // A state cell deleted outside apply does not pass its state to a new cell with the same text in another module.
   const T = "const deletedKept = (): StateCell<number> => state(0);";
   try {
@@ -22373,7 +22386,7 @@ export default function define(runtime, observer) {
   $def("_ss18_0", "ss_checkerModule", ["ss_module"], _ss18_0);
   $def("_ss19_0", "ss_keyOf", ["soundscript"], _ss19_0);
   $def("_ssnamed_0", "ss_named", [], _ssnamed_0);
-  $def("_sssteps_0", "ss_steps", ["runtime"], _sssteps_0);
+  $def("_sssteps_0", "ss_steps", ["runtime","ss_pageVars"], _sssteps_0);
   $def("_sskit_0", "ss_scratch", ["runtime","soundscript","ss_language","ss_check","ss_named"], _sskit_0);
   $def("_sspagevars_0", "ss_pageVars", ["runtime","ss_module"], _sspagevars_0);
   $def("_ss20_0", "ss_moduleName", ["runtime","ss_named","ss_pageVars"], _ss20_0);
@@ -22390,10 +22403,10 @@ export default function define(runtime, observer) {
   $def("_ss31_0", "ss_keepEntry", [], _ss31_0);
   $def("_ss32_0", "ss_outside", ["ss_module","ss_instances","ss_runtimeModule","soundscript","ss_keyOf","ss_checkerModule","ss_engineSessions","ss_memoStore","ss_moduleName","ss_defsOf","ss_moduleCells","ss_memo","ss_isSs","runtime","ss_outsideNames","globalThis","ss_named","ss_pageVars"], _ss32_0);
   $def("_sswait_0", "ss_wait", [], _sswait_0);
-  $def("_ss33_0", "ss_engineSessions", ["ss_wait"], _ss33_0);
+  $def("_ss33_0", "ss_engineSessions", [], _ss33_0);
   $def("_ss34_0", "ss_engineServices", ["ss_engineSessions","runtime","ss_moduleName","ss_module","exportModuleJS","ss_runtimeModule","invalidation","buildModuleNames","ss_named","ss_pageVars"], _ss34_0);
   $def("_ss35_0", "ss_sent", ["ss_moduleName","ss_engineServices","queueMicrotask","onCodeChange","invalidation","ss_wait","ss_pageVars"], _ss35_0);
-  $def("_ss36_0", "ss_lintEngine", ["ss_engineServices","ss_checkerModule","runtime","ss_module","ss_runtimeModule","realize","ss_memoStore","ss_memoStamp","ss_sent","invalidation"], _ss36_0);
+  $def("_ss36_0", "ss_lintEngine", ["ss_engineServices","ss_checkerModule","runtime","ss_module","ss_runtimeModule","realize","ss_memoStore","ss_memoStamp","ss_sent","invalidation","ss_pageVars"], _ss36_0);
   $def("_ss37_0", "ss_outsideNames", ["ss_isSs","soundscript","ss_pageVars"], _ss37_0);
   $def("_ss38_0", "ss_check", ["ss_checkerModule","ss_engineSessions","ss_moduleCells","soundscript","ss_outside","ss_memo"], _ss38_0);
   $def("_ss39_0", "ss_context", ["ss_checkerModule","ss_engineSessions","soundscript","ss_outside","ss_memo","ss_runtimeModule","ss_moduleName"], _ss39_0);
