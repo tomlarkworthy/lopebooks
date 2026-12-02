@@ -20847,7 +20847,11 @@ const _ss34_0 = function _ss_engineServices(ss_engineSessions,runtime,ss_moduleN
       memberError: (n, cell, e) => { for (const h of [...memberErrors]) h(n, cell, e); },
       textOf: async (n) => { const c = bytes(n); if (c) return text(c); try { return (await exportModuleJS(n)).source; } catch { return null; } } },
   });
-  ss_runtimeModule.redefine("engineServices", [], () => services);
+  // the definition's text stays the runtime module's own (() => null): an export of the running page writes a
+  // variable's definition as its text, and the page's services are not saved (the page defines them at each load)
+  const own = ss_runtimeModule._scope.get("engineServices")?._definition, served = () => services;
+  if (own) served.toString = () => String(own);
+  ss_runtimeModule.redefine("engineServices", [], served);
   // stage 7: an edit goes through the runtime module's forwardEdit cell, not soundscript.forwardEdit (the checker's
   // bundle has its own liveEngines, which no engine cell adds to). The observer keeps that cell and liveEngines
   // reached: an unreached liveEngines would be made again, empty, when next read
@@ -22699,8 +22703,7 @@ export default function define(runtime, observer) {
   main.define("ss_rejected", ["module @tomlarkworthy/soundscript-runtime","@variable"], (_, v) => v.import("rejected", "ss_rejected", _));
   main.define("ss_state", ["module @tomlarkworthy/soundscript-runtime","@variable"], (_, v) => v.import("state", "ss_state", _));
   return main;
-}
-</script>
+}</script>
 <script id="@tomlarkworthy/soundscript-lint-page" 
   type="text/plain"
   data-mime="application/javascript"
@@ -28124,7 +28127,7 @@ const _ss318_0 = function _anonymous(md) {return (md`**S11.15** A cell that read
 const _ss319_0 = function _anonymous(md) {return (md`**S11.16** Cells that read each other through imports between modules form a cycle, of any length. Each cell that reads through the cycle is \`[import-cycle]\`, and the message names the modules in order, from the module of the reading cell. The checker gives such a cell no type. Modules that import each other's cells with no cycle of cells are checked as usual.`);};
 const _ss320_0 = function _anonymous(md) {return (md`**S11.17** An edit made in the notebook's editor checks again each cell in another module that imports the edited cell, when the edit changes the imported type or a declaration it names; an edit that changes neither does not. S8.3 holds across modules: the edited cell and every reading cell whose compiled form changes are defined in one step. S11.9 holds for an imported cell: an action may not capture its value.`);};
 const _ss321_0 = function _anonymous(md) {return (md`These are the cells of this section. \`s11_rows\`, \`viewof s11_level\` and \`s11_measure\` are Observable JavaScript. \`s11_raw_area\` is raw. The \`s11_\` cells after them are SoundScript. \`s11_measured\` calls the function \`s11_measure\`. The tests of S11.12 to S11.17 make their own modules. The saved module of S11.15 is tested by \`test_ss_typed_import_saved\` of the core module.`);};
-const _ss322_0 = function _anonymous(md) {return (md`\`s11_late_twice\` takes \`s11_late\`, which no cell of this module defines. Thus it shows an error. It is rejected until \`test_spec_S11_10\` defines \`s11_late\` for a short time (S11.10).`);};
+const _ss322_0 = function _anonymous(md) {return (md`\`s11_late_twice\` takes \`s11_late\`, which no cell of this module defines. Thus it shows an error. \`test_spec_S11_10\` adds and removes \`s11_late\` in a module of its own, beside a copy of this cell (S11.10).`);};
 const _ss323_0 = function _s11_rows() {return ([{ price: 1, name: "tea" }, { price: 2.5, name: "cake" }]);};
 const _ss324_0 = function _s11_level(Inputs) {return (Inputs.range([0, 10], { step: 1, value: 5, label: "s11_level" }));};
 const _ss324_1 = (G, _) => G.input(_);
@@ -28468,26 +28471,31 @@ const _ss348_0 = async function _test_spec_S11_9(spec_shown,soundscript,spec_okC
   if (ok !== "box:ok,n:ok,run:ok") throw new Error(ok);
   return `${spec_rejectsFor("S11.9")}; a state cell made from a function of another language is [action-capture]; one made from its result, read inside an action, is accepted`;
 };
-const _ss349_0 = async function _test_spec_S11_10(spec_shown,runtime,spec_module,soundscript,ss_language) {
+const _ss349_0 = async function _test_spec_S11_10(spec_shown,runtime,soundscript,ss_language) {
   await spec_shown;
-  const name = (n) => [...runtime._variables].find((v) => v._module === spec_module && v._name === n);
-  const rejected = () => soundscript.compiledKind(String(name("s11_late_twice")?._definition))?.callee === "rejected";
-  const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 50)); return f(); };
-  // edits run one at a time; the module is first settled, so the wait is for this test's change alone
-  await ss_language.settle(spec_module);
-  if (!rejected()) throw new Error("s11_late_twice runs before s11_late exists");
-  const late = spec_module.variable({}).define("s11_late", [], () => 21);
+  // in a module of its own, not the spec module: an export taken while the test runs saved s11_late (or
+  // s11_late_renamed) as a cell of the spec. A module the test makes is not in runtime.mains, so no export holds it,
+  // and the page checks it again as it does a page module
+  const m = runtime.module();
+  m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
+  const rejected = () => soundscript.compiledKind(String(m._scope.get("s11_late_twice")?._definition))?.callee === "rejected";
+  // the frame cap only turns a hang into a failure
+  const until = async (f) => { for (let i = 0; i < 600 && !f(); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
   try {
+    if (await ss_language.apply("const s11_late_twice = (s11_late: number) => s11_late * 2;", [], { module: { module: m } }) === undefined) throw new Error("s11_late_twice was not stored");
+    if (!rejected()) throw new Error("s11_late_twice runs before s11_late exists");
+    const late = m.variable({}).define("s11_late", [], () => 21);
     if (!(await until(() => !rejected()))) throw new Error("s11_late_twice was not checked again when s11_late was added");
-    if ((await spec_module.value("s11_late_twice")) !== 42) throw new Error("s11_late_twice is not 42");
+    if ((await m.value("s11_late_twice")) !== 42) throw new Error("s11_late_twice is not 42");
     // renamed: s11_late no longer exists
     late.define("s11_late_renamed", [], () => 21);
     if (!(await until(rejected))) throw new Error("s11_late_twice was not checked again when s11_late was renamed");
     late.define("s11_late", [], () => 21);
     if (!(await until(() => !rejected()))) throw new Error("s11_late_twice was not checked again when the name came back");
-  } finally { late.delete(); }
-  if (!(await until(rejected))) throw new Error("s11_late_twice was not checked again when s11_late was deleted");
-  return "rejected; 42 once s11_late was added; rejected once it was renamed; 42 when renamed back; rejected once it was deleted";
+    late.delete();
+    if (!(await until(rejected))) throw new Error("s11_late_twice was not checked again when s11_late was deleted");
+  } finally { for (const v of [...runtime._variables]) if (v._module === m) { soundscript.release(v._value); v.delete(); } }
+  return "in a module of the test: rejected; 42 once s11_late was added; rejected once it was renamed; 42 when renamed back; rejected once it was deleted";
 };
 const _ss350_0 = async function _test_spec_S11_11(spec_shown,spec_load,spec_is) {
   await spec_shown;
@@ -29624,7 +29632,7 @@ export default function define(runtime, observer) {
   $def("_ss346_0", "test_spec_S11_8", ["spec_shown","spec_module","soundscript","Event"], _ss346_0);
   $def("_ss347_0", "test_spec_S11_8_object", ["spec_shown","EventTarget","spec_load","Event","spec_flush","spec_is"], _ss347_0);
   $def("_ss348_0", "test_spec_S11_9", ["spec_shown","soundscript","spec_okCellsWith","spec_rejectsFor"], _ss348_0);
-  $def("_ss349_0", "test_spec_S11_10", ["spec_shown","runtime","spec_module","soundscript","ss_language"], _ss349_0);
+  $def("_ss349_0", "test_spec_S11_10", ["spec_shown","runtime","soundscript","ss_language"], _ss349_0);
   $def("_ss350_0", "test_spec_S11_11", ["spec_shown","spec_load","spec_is"], _ss350_0);
   $def("_ss351_0", "spec_imp", ["soundscript"], _ss351_0);
   $def("_ss352_0", "spec_xcheck", ["soundscript"], _ss352_0);
@@ -29756,8 +29764,7 @@ export default function define(runtime, observer) {
   main.define("ss_state", ["module @tomlarkworthy/soundscript-runtime","@variable"], (_, v) => v.import("state", "ss_state", _));
   main.define("ss_viewRef", ["module @tomlarkworthy/soundscript-runtime","@variable"], (_, v) => v.import("viewRef", "ss_viewRef", _));
   return main;
-}
-</script>
+}</script>
 
 
 
