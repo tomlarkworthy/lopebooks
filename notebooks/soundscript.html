@@ -20393,7 +20393,7 @@ const _ss31_0 = function _ss_keepEntry() {return ((def, name, entry) => {
   // Stores a cell's entry on its compiled definition (ss_memo); a frozen function keeps none.
   try { Object.defineProperty(def, Symbol.for("soundscript.incr.entry"), { value: { name, entry }, configurable: true, writable: true }); } catch {}
 });};
-const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,soundscript,ss_keyOf,ss_checkerModule,ss_engineSessions,ss_memoStore,ss_moduleName,ss_defsOf,ss_moduleCells,ss_memo,ss_isSs,runtime,ss_outsideNames,globalThis,ss_named,ss_pageVars) {
+const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,soundscript,ss_keyOf,ss_checkerModule,ss_engineSessions,ss_memoStore,ss_moduleName,ss_defsOf,ss_moduleCells,ss_memo,ss_isSs,runtime,ss_outsideNames,globalThis,ss_named,ss_pageVars,ss_memoStamp) {
   // outside(module): the module's non-SoundScript cells by name; view: it also has viewof <name> (taken as State)
   // imp: a plain import of a SoundScript cell gets that cell's type from its module's check
   // An import with `with` reads a copy whose injections can change its values, so it gets no type.
@@ -20409,9 +20409,16 @@ const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
   // stack: the modules being checked; an import back into one closes a cycle, and its readers get [import-cycle]
   const stack = [], made = new WeakMap(), sources = new Map(), after = new Map();
   let lastCycle = null, partial = false;
-  // kept while the source's SoundScript definitions and its imports' records are unchanged
+  // one entry per module, kept while its SoundScript definitions, its outside records and the memo stamp are unchanged:
+  // { defs, key, r (its check, or null), types (a worker's, or null), fixed (at a recompile fixpoint) }
   // after: the texts an apply will store; apply checks the readers with them before it defines; never kept
-  const checks = new WeakMap();
+  const checked = new WeakMap();
+  // a record by its key, any other outside entry by its text
+  const keyFrom = (os, stamp) => JSON.stringify([os.map((o) => [o.name, !!o.view, o.imp?.key ?? o.mod?.key ?? JSON.stringify(o)]), stamp]);
+  const keep = (m, defs, key, part) => {
+    const e = checked.get(m), same = e && e.key === key && ss_defsOf.same(e.defs, defs);
+    checked.set(m, { r: null, types: null, fixed: false, ...(same ? e : {}), defs, key, ...part });
+  };
   // round: each module is checked once per call of outside
   let round = new Map();
   // The checker's types come from a lint-engine check's exports, else ss_memoStore.exportsOf, never a check here.
@@ -20421,19 +20428,19 @@ const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
   // afterDefs: during an apply, the definitions it will make (their inputs are the record's edges)
   const afterDefs = new Map(), afterExports = new Map(), waiting = new Set(), stats = ss_engineSessions.onPage, NO_EXPORTS = Symbol("no exports");
   const exportsFor = (m) => (after.has(m) ? afterExports.get(m) ?? null : ss_memoStore.exportsOf(ss_moduleName(m)));
-  const checkOf = (from) => {
-    if (viaWorker(from)) ss_engineSessions.countOnPage("ss_outside");
+  const checkOf = (from, why = "ss_outside") => {
+    if (viaWorker(from)) ss_engineSessions.countOnPage(why);
     if (!partial && round.has(from)) return round.get(from);
     const defs = ss_defsOf(from);
     // an instantiated module is in the key by its record (mod.key): a vouch mark there changes this check
-    const os = outside(from), key = JSON.stringify(os.map((o) => [o.name, !!o.view, o.imp?.key ?? null, o.mod?.key ?? null]));
-    const hit = checks.get(from);
-    if (!after.has(from) && hit && hit.key === key && ss_defsOf.same(hit.defs, defs)) { if (!partial) round.set(from, hit.r); return hit.r; }
+    const os = outside(from), key = keyFrom(os, ss_memoStamp());
+    const hit = checked.get(from);
+    if (!after.has(from) && hit?.r && hit.key === key && ss_defsOf.same(hit.defs, defs)) { if (!partial) round.set(from, hit.r); return hit.r; }
     const texts = after.get(from) ?? ss_moduleCells(from).map((c) => c.text);
     const r = soundscript.checkCells(texts, true, os, ss_memo(from, texts)).result;
     // a check made inside a partial one saw cycles that its own check would not: it is not kept
     if (partial) return r;
-    if (!after.has(from)) checks.set(from, { defs, key, r });
+    if (!after.has(from)) keep(from, defs, key, { r });
     round.set(from, r);
     return r;
   };
@@ -20573,6 +20580,12 @@ const _ss32_0 = function _ss_outside(ss_module,ss_instances,ss_runtimeModule,sou
   outside.waiting = waiting;
   outside.stats = stats;
   outside.lacksRecord = (module) => outside(module).some((o) => o.unknown);
+  // the keyed check (ss_language's types and fixpoints): keyOf makes the records but checks nothing else
+  outside.keyFrom = keyFrom;
+  outside.keyOf = (m) => keyFrom(outside(m), ss_memoStamp());
+  outside.keep = keep;
+  outside.current = (m) => { const e = checked.get(m); return e && ss_defsOf.same(e.defs, ss_defsOf(m)) && e.key === outside.keyOf(m) ? e : null; };
+  outside.checkOf = (m, why) => { if (!stack.length) round = new Map(); return checkOf(m, why); };
   ss_engineSessions.latest.put(soundscript, outside);
   outside.isImport = (v) => !!v && v._definition === identity() && typeof v._name === "string";
   return outside;
@@ -21476,7 +21489,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
       const want = q.before.slice();
       want[q.index] = source;
       const now = ss_moduleCells(module);
-      if (now.length === want.length && now.every((c, i) => c.text === want[i])) fixed.set(module, { defs: defsOf(module), outside: JSON.stringify(q.outside), stamp });
+      if (now.length === want.length && now.every((c, i) => c.text === want[i])) ss_outside.keep(module, defsOf(module), ss_outside.keyFrom(q.outside, stamp), { fixed: true });
     }
     const stored = await decompile(next);
     lastEffect.get(module).set(r.key, { text: stored, msg });
@@ -21491,13 +21504,8 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
       outside: ss_outside(module), inputsRuntime: module === ss_runtimeModule, moduleName: ss_moduleName(module) }); };
     return inWorker(q(), q).then((C) => { if (C?.plan) exportsLanded(module, exportsOfReply(module, C.exports)); return C?.plan ?? null; });
   };
-  // per module, the definitions, other-language cells and checker stamp at a recompile fixpoint
-  // a settle of the module in that state compiles nothing
-  const fixed = new WeakMap();
-  const atFixpoint = (module) => {
-    const f = fixed.get(module), defs = defsOf(module);
-    return !!f && f.stamp === ss_memoStamp() && f.outside === JSON.stringify(ss_outside(module)) && ss_defsOf.same(f.defs, defs);
-  };
+  // a module marked at a recompile fixpoint for its current key: a settle of it compiles nothing
+  const atFixpoint = (module) => !!ss_outside.current(module)?.fixed;
   const recompileNow = async (module, skip, settling = false) => {
     // a held checker or runtime is compiled once the verdict is known: a check here takes the page thread ~7 s
     if (ss_sent.lint.holding?.() && (module === ss_checkerModule || module === ss_runtimeModule)) { ss_sent.lint.afterHold(() => settle(module).catch((e) => console.error(e))); count(module, "recompile", "skipped"); return 0; }
@@ -21509,7 +21517,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     // the checker or runtime changed while the worker compiled: that edit settles the module again (serial)
     if (!W && big(module) && (ss_memoStamp() !== stamp0 || lintPort.stats.defines !== sent0)) { count(module, "recompile", "skipped"); return 0; }
     count(module, "recompile", W ? "worker" : "main");
-    const cells = ss_moduleCells(module), stamp = ss_memoStamp(), outside = JSON.stringify(ss_outside(module));
+    const cells = ss_moduleCells(module), key = ss_outside.keyOf(module);
     const ctx = W ? null : ss_context(cells.map((c) => c.text), module, "recompile on this thread");
     const batches = [];
     for (const [i, c] of cells.entries()) {
@@ -21520,7 +21528,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     }
     if (batches.length) await defineAll(module, batches);
     const after = ss_moduleCells(module);
-    if (!skip && after.length === cells.length && after.every((c, i) => c.text === cells[i].text)) fixed.set(module, { defs: defsOf(module), outside, stamp });
+    if (!skip && after.length === cells.length && after.every((c, i) => c.text === cells[i].text)) ss_outside.keep(module, defsOf(module), key, { fixed: true });
     return batches.length;
   };
 
@@ -21547,23 +21555,23 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     return { inputs, outputs, name, type: name.startsWith("type ") ? null : typesOf(v._module).get(name) ?? null };
   };
 
-  // the checker's value type of each cell of a module, checked again only when one of its definitions changes
-  const typeCache = new WeakMap();
+  // the checker's value type of each cell of a module, from its keyed check (ss_outside.current); null when not kept
   const defsOf = ss_defsOf;
-  const cachedTypes = (module, defs) => {
-    const hit = typeCache.get(module);
-    return hit && ss_defsOf.same(hit.defs, defs) ? hit.types : null;
+  const knownTypes = (module) => {
+    const e = ss_outside.current(module);
+    if (e && !e.types && e.r) e.types = new Map(e.r.cells.map((c) => [c.name, c.value]));
+    return e?.types ?? null;
   };
-  // types from a lint engine check, kept as typesOf keeps its own; false when unusable or the definitions changed
+  // types from a lint engine check, kept under the key they were asked with; false when unusable or the key moved
   const typesInWorker = async (module) => {
     if (!big(module)) return false;
-    const defs = defsOf(module);
+    const defs = defsOf(module), key = ss_outside.keyOf(module);
     const q = () => { const cells = ss_moduleCells(module); return withExports(module, { whole: true, before: cells.map((c) => c.text), outside: ss_outside(module), inputsRuntime: module === ss_runtimeModule, moduleName: ss_moduleName(module) }); };
     const C = await inWorker(q(), q);
     const now = defsOf(module);
-    if (!C?.types || !ss_defsOf.same(now, defs)) return false;
+    if (!C?.types || !ss_defsOf.same(now, defs) || ss_outside.keyOf(module) !== key) return false;
     exportsLanded(module, exportsOfReply(module, C.exports));
-    typeCache.set(module, { defs, types: new Map(C.types) });
+    ss_outside.keep(module, defs, key, { types: new Map(C.types) });
     counts.types++;
     return true;
   };
@@ -21572,20 +21580,18 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   // force (a test): also when the checker's types are known
   const warmUp = (force = false) => {
     if (!lintPort.usable() && ss_outside.waiting.size) recordHere();
-    if (!lintPort.usable() || (!force && cachedTypes(ss_checkerModule, defsOf(ss_checkerModule)))) return Promise.resolve(false);
+    if (!lintPort.usable() || (!force && knownTypes(ss_checkerModule))) return Promise.resolve(false);
     if (!lintPort.idle()) return new Promise((res) => later(() => res(warmUp(force))));
     return typesInWorker(ss_checkerModule).then((ok) => { counts.warm += ok ? 1 : 0; return ok; });
   };
   later(() => warmUp());
   const typesOf = (module) => {
     if (!module) return new Map();
-    const defs = defsOf(module);
-    const hit = cachedTypes(module, defs);
-    if (hit) return hit;
-    let types = new Map();
-    try { types = new Map(ss_check(module, "types").result.cells.map((c) => [c.name, c.value])); } catch {}
-    typeCache.set(module, { defs, types });
-    return types;
+    const known = knownTypes(module);
+    if (known) return known;
+    // during an apply the check is of the texts it stores and is not kept
+    try { const r = ss_outside.checkOf(module, "types"); return knownTypes(module) ?? new Map(r.cells.map((c) => [c.name, c.value])); }
+    catch { ss_outside.keep(module, defsOf(module), ss_outside.keyOf(module), { types: new Map() }); return new Map(); }
   };
   // inspect does not check a module while the page draws: with no types it gives null and the module waits
   // waiting modules are checked one per animation frame, cells in view first; redraws fit in 8 ms of a frame
@@ -21600,7 +21606,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
       const [module, redraws] = all.find(([, r]) => [...r.keys()].some(inView)) ?? all[0];
       waiting.delete(module);
       // on the lint engine when possible; else a module's first decompile is one task and its check the next
-      if (!cachedTypes(module, defsOf(module)) && !(await typesInWorker(module))) { ss_moduleCells(module); await frame(); }
+      if (!knownTypes(module) && !(await typesInWorker(module))) { ss_moduleCells(module); await frame(); }
       typesOf(module);
       tested.delete(module);
       let t0 = performance.now();
@@ -21612,7 +21618,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   const tested = new Map(), expire = ss_wait.coalesce(() => tested.clear(), (f) => Promise.resolve().then(f));
   const testedTypes = (module) => {
     expire();
-    if (!tested.has(module)) tested.set(module, cachedTypes(module, defsOf(module)));
+    if (!tested.has(module)) tested.set(module, knownTypes(module));
     return tested.get(module);
   };
   const typesLater = (module, node, redraw) => {
@@ -21976,6 +21982,22 @@ const _ss64_0 = async function _test_ss_instance_keeps_user_ids(ss_tests_on,ss_i
     return `tagged keeps id "anon"; the copy's definition is the same text`;
   } finally { end(); }
 };
+const _sstypesfollow_0 = async function _test_ss_types_follow_imports(ss_tests_on,ss_language,ss_scratch) {
+  ss_tests_on;
+  const K = ss_scratch({ bound: true }), { mod } = K;
+  // A reader's shown type follows a type change of the cell it imports, also when the reader's own definition is unchanged.
+  try {
+    const S = await mod(["const rows = (): number[] => [1];"]);
+    const M = await mod(["const first = (rows) => rows[0];"], (m) => m.import("rows", S));
+    const shown = () => ss_language.header([M._scope.get("first")])?.type ?? null;
+    const before = shown(), def = M._scope.get("first")._definition;
+    if (!String(before).includes("number")) throw new Error(`before the edit first shows ${before}`);
+    await K.apply(S, 'const rows = (): string[] => ["a"];', [S._scope.get("rows")]);
+    const after = shown(), same = M._scope.get("first")._definition === def;
+    if (!String(after).includes("string")) throw new Error(`rows became string[] and first still shows ${after} (its definition ${same ? "unchanged" : "changed"})`);
+    return `first shows ${before}, then ${after} once rows is string[] (its definition ${same ? "unchanged" : "changed"})`;
+  } finally { K.dispose(); }
+};
 const _ss65_0 = async function _test_ss_typed_import(ss_tests_on,ss_language,ss_scratch) {
   ss_tests_on;
   const K = ss_scratch({ bound: true }), { mod, frames, value, verdict } = K;
@@ -22211,7 +22233,7 @@ export default function define(runtime, observer) {
   $def("_ss29_0", "ss_memoSave", ["ss_mapSetJson","getFileAttachmentsMap","FileAttachment","ss_moduleName","ss_moduleCells","ss_memoStore","ss_entryStamps","Response","CompressionStream","ss_memoFile","ss_memoStamp","globalThis","runtime"], _ss29_0);
   $def("_ss30_0", "ss_memoStamp", ["runtime","ss_checkerModule","ss_runtimeModule","ss_acorn","globalThis"], _ss30_0);
   $def("_ss31_0", "ss_keepEntry", [], _ss31_0);
-  $def("_ss32_0", "ss_outside", ["ss_module","ss_instances","ss_runtimeModule","soundscript","ss_keyOf","ss_checkerModule","ss_engineSessions","ss_memoStore","ss_moduleName","ss_defsOf","ss_moduleCells","ss_memo","ss_isSs","runtime","ss_outsideNames","globalThis","ss_named","ss_pageVars"], _ss32_0);
+  $def("_ss32_0", "ss_outside", ["ss_module","ss_instances","ss_runtimeModule","soundscript","ss_keyOf","ss_checkerModule","ss_engineSessions","ss_memoStore","ss_moduleName","ss_defsOf","ss_moduleCells","ss_memo","ss_isSs","runtime","ss_outsideNames","globalThis","ss_named","ss_pageVars","ss_memoStamp"], _ss32_0);
   $def("_sswait_0", "ss_wait", [], _sswait_0);
   $def("_ss33_0", "ss_engineSessions", [], _ss33_0);
   $def("_ss34_0", "ss_engineServices", ["ss_engineSessions","runtime","ss_moduleName","ss_module","exportModuleJS","ss_runtimeModule","invalidation","buildModuleNames","ss_named","ss_pageVars"], _ss34_0);
@@ -22246,6 +22268,7 @@ export default function define(runtime, observer) {
   $def("_ss62_0", "test_ss_copy_keeps_its_name", ["ss_tests_on","ss_instance","ss_module","ss_moduleCells","ss_language","runtime"], _ss62_0);
   $def("_ss63_0", "test_ss_failed_apply_changes_nothing", ["ss_tests_on","runtime","ss_instance","ss_module","ss_language"], _ss63_0);
   $def("_ss64_0", "test_ss_instance_keeps_user_ids", ["ss_tests_on","ss_instance","ss_module","ss_language"], _ss64_0);
+  $def("_sstypesfollow_0", "test_ss_types_follow_imports", ["ss_tests_on","ss_language","ss_scratch"], _sstypesfollow_0);
   $def("_ss65_0", "test_ss_typed_import", ["ss_tests_on","ss_language","ss_scratch"], _ss65_0);
   $def("_ss66_0", "test_ss_typed_import_plain", ["ss_tests_on","soundscript","ss_language","ss_moduleName","ss_scratch"], _ss66_0);
   $def("_ss67_0", "test_ss_engine_recheck", ["ss_tests_on","ss_language","soundscript","ss_runtimeModule","ss_scratch"], _ss67_0);
