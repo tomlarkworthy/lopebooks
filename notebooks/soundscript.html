@@ -19948,15 +19948,24 @@ const _sssteps_0 = function _ss_steps(runtime,ss_pageVars) {return (async (n) =>
 const _sskit_0 = function _ss_scratch(ss_language,runtime,soundscript,ss_runtimeModule,ss_named,ss_check,getFileAttachmentsMap,FileAttachment,ss_memoFile) {return (({ bound = false } = {}) => {
   // A test's own modules; name registers in ss_named, which an export (it reads runtime.mains) never saves.
   // dispose goes in reverse order: a module that instantiates another must go first.
-  // With { bound: true }, apply and value fail after 300 frames with what was running (at).
+  // With { bound: true }, apply and value fail with what was running (at) when the page's apply queue does not move.
   // Off by default: a spec test's apply can wait for an engine to start, and in bun 300 frames take a few ms.
   const made = [], names = [];
   const K = { made, at: "start" };
   const frame = () => new Promise((r) => requestAnimationFrame(r));
+  // 600 frames with no step started or ended: the longest single step under the core tests' load was 276 frames (a settle)
   K.hang = (p) => {
     if (!bound) return p;
     let done = false;
-    const cap = (async () => { for (let i = 0; i < 300 && !done; i++) await frame(); if (!done) throw new Error(`hung at ${K.at}`); })();
+    const cap = (async () => {
+      for (let last = ss_language.moves(), still = 0; !done; ) {
+        await frame();
+        const now = ss_language.moves();
+        still = now === last ? still + 1 : 0;
+        last = now;
+        if (still >= 600) throw new Error(`hung at ${K.at}`);
+      }
+    })();
     return Promise.race([p, cap]).finally(() => { done = true; });
   };
   K.frames = async (f, n = 600) => { for (let i = 0; i < n && !(await f()); i++) await frame(); return f(); };
@@ -21583,7 +21592,9 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   // edits and recompiles run one at a time, so a recompile never reads a half-defined module
   // settle(module) queues at most one pending recompile per module
   let queue = Promise.resolve();
-  const serial = (f) => { const r = queue.then(f); queue = r.catch(() => {}); return r; };
+  // moves: a step started or ended, what ss_scratch's watchdog reads
+  let moves = 0;
+  const serial = (f) => { const r = queue.then(() => { moves++; return f(); }); r.then(() => moves++, () => moves++); queue = r.catch(() => {}); return r; };
   const apply = (...a) => serial(() => applyNow(...a));
   const recompile = (module, skip) => serial(() => recompileNow(module, skip));
   const pending = new Set();
@@ -21608,6 +21619,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     header,
     inspect,
     apply,
+    moves: () => moves,
     faults,
     tuning,
     workerTakes,
@@ -22128,6 +22140,15 @@ const _ss69_0 = async function _test_ss_typed_import_cycle(ss_tests_on,ss_scratc
     return `a and b read each other across two modules: both [import-cycle], ${cellOf(B, "b").errors[0].msg}`;
   } finally { K.dispose(); }
 };
+const _ss73_0 = async function _test_ss_hang_watchdog(ss_tests_on,ss_scratch) {
+  ss_tests_on;
+  // the watchdog still fires: a wait that never ends, while the apply queue does not move, fails with "hung at"
+  const K = ss_scratch({ bound: true });
+  K.at = "apply (a promise that never settles)";
+  const got = await K.hang(new Promise(() => {})).then(() => "settled", (e) => e.message);
+  if (got !== `hung at ${K.at}`) throw new Error(`the watchdog gave: ${got}`);
+  return `a wait that never ends fails: ${got}`;
+};
 const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_on,ss_scratch,runtime,soundscript,onCodeChange) {
   ss_tests_on;
   const K = ss_scratch({ bound: true }), { mod, frames } = K;
@@ -22260,6 +22281,7 @@ export default function define(runtime, observer) {
   $def("_ss68_0", "test_ss_typed_import_saved", ["ss_tests_on","ss_scratch","getFileAttachmentsMap","FileAttachment","exporterRoundTrip","ss_language","ss_runtimeModule","exportModuleJS","runtime","soundscript"], _ss68_0);
   $def("_ss69_0", "test_ss_typed_import_cycle", ["ss_tests_on","ss_scratch","ss_moduleName"], _ss69_0);
   $def("_ss70_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","ss_scratch","runtime","soundscript","onCodeChange"], _ss70_0);
+  $def("_ss73_0", "test_ss_hang_watchdog", ["ss_tests_on","ss_scratch"], _ss73_0);
   $def("_raw_test_ss_ref_handle", "test_ss_ref_handle", ["ss_tests_on","ss_instance","ss_module"], _raw_test_ss_ref_handle);
   $def("_ss72_0", "ss_test_results", ["ss_tests_on","htl","tests"], _ss72_0);
   main.define("module @tomlarkworthy/runtime-sdk", [], async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));
