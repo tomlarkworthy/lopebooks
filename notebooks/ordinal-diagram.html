@@ -15886,7 +15886,9 @@ md`Attach files to notebooks without uploading them anywhere. Massive files, no 
 
 ~~~js
 import {getFileAttachment, setFileAttachment, removeFileAttachment, jsonFileAttachment, createFileAttachment} from '@tomlarkworthy/fileattachments'
-~~~`
+~~~
+
+To read any module's attachments, \`fileAttachmentEntries(module)\` returns \`name -> {url, mimeType}\` whichever runtime stored them; \`moduleFileAttachment(module)\` returns the module's \`FileAttachment\` function. Since \`@observablehq/runtime\` 6.1.0 (new.observablehq.com) \`module._builtins\` holds each builtin as a definition, \`[() => FileAttachment]\`, so read it through these rather than directly.`
 )};
 const _djaip8 = function _file(Inputs){return(
 Inputs.file({ label: "add file" })
@@ -15935,13 +15937,15 @@ const _durgrm = function _createFileAttachment(FileAttachmentClass){return(
   return file;
 }
 )};
-const _lask4g = function _setFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event)
+const _lask4g = function _setFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event,moduleFileAttachment)
 {
     return async function setFileAttachment(file, module = main) {
         file = await file;
         if (!file)
             return;
-        let FileAttachment = module._builtins.get('FileAttachment');
+        let FileAttachment = moduleFileAttachment(module);
+        if (!FileAttachment && module._builtins.has('FileAttachment'))
+            throw new Error('setFileAttachment: this module\'s FileAttachment builtin has a form it cannot read; not overwriting it');
         if (!FileAttachment) {
             // dependancies don't have FileAttachment object so lazily create one
             const fileAttachments = new Map();
@@ -15970,9 +15974,9 @@ const _12z6s2j = function _getFileAttachment(main,getFileAttachments){return(
 (name, module = main) =>
   getFileAttachments(module).get(name)
 )};
-const _jhq2u = function _removeFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event){return(
+const _jhq2u = function _removeFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event,moduleFileAttachment){return(
 function (name, module = main) {
-  const FileAttachment = module._builtins.get("FileAttachment");
+  const FileAttachment = moduleFileAttachment(module);
   getFileAttachmentsMap(FileAttachment).delete(name);
   // same implicit-variable nudge as setFileAttachment: recompute dependents
   const cached = module._scope.get("FileAttachment");
@@ -15982,11 +15986,11 @@ function (name, module = main) {
   $0.dispatchEvent(new Event("input"));
 }
 )};
-const _1b0vy8x = function _getFileAttachments(main,getFileAttachmentsMap,FileAttachment){return(
+const _1b0vy8x = function _getFileAttachments(main,getFileAttachmentsMap,FileAttachment,moduleFileAttachment){return(
 function getFileAttachments(module = main) {
   // classic observablehq.com gives each notebook its own FileAttachment in module._builtins;
   // notebook-kit (new.observablehq.com) has one runtime-level builtin keyed by resolved href
-  const FA = module._builtins.get("FileAttachment") ?? FileAttachment;
+  const FA = moduleFileAttachment(module) ?? FileAttachment;
   const files = new Map();
   for (const [key] of getFileAttachmentsMap(FA).entries()) {
     const name = /^[a-z][a-z0-9+.-]*:\/\//i.test(key)
@@ -15996,6 +16000,54 @@ function getFileAttachments(module = main) {
   }
   return files;
 }
+)};
+const _mfa01 = function _moduleFileAttachment(){return(
+module => {
+  const FA = module._builtins.get("FileAttachment");
+  // @observablehq/runtime 6.1.0 holds a builtin as a definition: [() => value], or [inputs, definition]
+  if (Array.isArray(FA)) return FA.length === 1 ? FA[0]() : undefined;
+  return FA;
+}
+)};
+const _mfa02 = function _test_moduleFileAttachment_unwraps_definition_form(moduleFileAttachment,getFileAttachmentsMap){return(
+(() => {
+  const filesByName = new Map([["x.gz", {name: "x.gz", href: "https://static.example/x"}]]);
+  const FA = (name) => { const r = filesByName.get(name); if (r == null) throw new Error("File not found"); return r; };
+  const of = (b) => moduleFileAttachment({_builtins: new Map(b === undefined ? [] : [["FileAttachment", b]])});
+  if (of([() => FA]) !== FA) throw new Error("definition form [() => FA] not unwrapped");
+  if (of(FA) !== FA) throw new Error("classic builtin not returned as is");
+  if (of(undefined) !== undefined) throw new Error("missing builtin should be undefined");
+  if (of([["x"], () => { throw new Error("called"); }]) !== undefined) throw new Error("[inputs, definition] form must not be called");
+  if (getFileAttachmentsMap(of([() => FA])) !== filesByName) throw new Error("capture did not find the resolver map");
+  return "ok";
+})()
+)};
+const _mfa03 = function _fileAttachmentEntries(moduleFileAttachment,getFileAttachmentsMap){return(
+module => {
+  // a module's attachments as name -> {url, mimeType}, whatever shape the runtime stores them in
+  const FA = moduleFileAttachment(module);
+  const entries = new Map();
+  if (!FA) return entries;
+  for (const [name, f] of getFileAttachmentsMap(FA))
+    entries.set(name, typeof f === "string" ? {url: f} : {...f, url: f?.url ?? f?.href});
+  return entries;
+}
+)};
+const _mfa04 = function _test_fileAttachmentEntries_normalises_every_shape(fileAttachmentEntries){return(
+(() => {
+  const resolver = (files) => { const m = new Map(files); return (name) => { const r = m.get(name); if (r == null) throw new Error("File not found"); return r; }; };
+  const read = (builtin) => [...fileAttachmentEntries({_builtins: new Map([["FileAttachment", builtin]])})];
+  const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ": " + JSON.stringify(got)); };
+  // lopecode / classic: a function over {url, mimeType}
+  same(read(resolver([["a.csv", {url: "blob:a", mimeType: "text/csv"}]])), [["a.csv", {url: "blob:a", mimeType: "text/csv"}]], "classic");
+  // classic, value is a bare url
+  same(read(resolver([["b.txt", "https://x/b"]])), [["b.txt", {url: "https://x/b"}]], "string");
+  // new.observablehq.com import: [() => FileAttachment] over {name, href, mimeType}
+  same(read([() => resolver([["c.gz", {name: "c.gz", href: "https://x/c", mimeType: "application/gzip"}]])]),
+    [["c.gz", {name: "c.gz", href: "https://x/c", mimeType: "application/gzip", url: "https://x/c"}]], "definition form");
+  same([...fileAttachmentEntries({_builtins: new Map()})], [], "no builtin");
+  return "ok";
+})()
 )};
 const _5nfcyp = function _getFileAttachmentsMap(){return(
 (FileAttachment) => {
@@ -16038,7 +16090,7 @@ const _5jfk3a = function _sampleFileAttachment(DataTransfer,plainFile,$0,Event)
   $0[0].dispatchEvent(new Event("input"));
   return $0.value;
 };
-const _1mhy1zd = async function _all_module_files(attachments,main,getFileAttachmentsMap)
+const _1mhy1zd = async function _all_module_files(attachments,main,fileAttachmentEntries)
 {
     void attachments;
     // dependency for reactivity
@@ -16066,16 +16118,12 @@ const _1mhy1zd = async function _all_module_files(attachments,main,getFileAttach
     for (const mod of allMods) {
         if (mod === builtin)
             continue;
-        const FA = mod._builtins.get('FileAttachment');
-        if (!FA)
-            continue;
-        const map = getFileAttachmentsMap(FA);
-        if (!map || map.size === 0)
+        const map = fileAttachmentEntries(mod);
+        if (map.size === 0)
             continue;
         const name = nameMap.get(mod) || 'main';
         for (const [filename, entry] of map) {
-            const url = typeof entry === 'string' ? entry : entry.url;
-            const mimeType = typeof entry === 'object' ? entry.mimeType : null;
+            const {url, mimeType = null} = entry;
             let size = 0;
             try {
                 const resp = await fetch(url);
@@ -16118,17 +16166,21 @@ export default function define(runtime, observer) {
   $def("_1ky92vk", "attachments", ["Generators","viewof attachments"], _1ky92vk);  
   $def("_1l7fbod", "jsonFileAttachment", ["createFileAttachment"], _1l7fbod);  
   $def("_durgrm", "createFileAttachment", ["FileAttachmentClass"], _durgrm);  
-  $def("_lask4g", "setFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event"], _lask4g);  
+  $def("_lask4g", "setFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event","moduleFileAttachment"], _lask4g);  
   $def("_12z6s2j", "getFileAttachment", ["main","getFileAttachments"], _12z6s2j);  
-  $def("_jhq2u", "removeFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event"], _jhq2u);  
-  $def("_1b0vy8x", "getFileAttachments", ["main","getFileAttachmentsMap","FileAttachment"], _1b0vy8x);  
+  $def("_jhq2u", "removeFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event","moduleFileAttachment"], _jhq2u);  
+  $def("_1b0vy8x", "getFileAttachments", ["main","getFileAttachmentsMap","FileAttachment","moduleFileAttachment"], _1b0vy8x);  
+  $def("_mfa01", "moduleFileAttachment", [], _mfa01);  
+  $def("_mfa02", "test_moduleFileAttachment_unwraps_definition_form", ["moduleFileAttachment","getFileAttachmentsMap"], _mfa02);  
+  $def("_mfa03", "fileAttachmentEntries", ["moduleFileAttachment","getFileAttachmentsMap"], _mfa03);  
+  $def("_mfa04", "test_fileAttachmentEntries_normalises_every_shape", ["fileAttachmentEntries"], _mfa04);  
   $def("_5nfcyp", "getFileAttachmentsMap", [], _5nfcyp);  
   $def("_l3um8o", "FileAttachmentClass", ["sampleFileAttachment"], _l3um8o);  
   $def("_17tlw1p", "viewof fileInput", ["Inputs"], _17tlw1p);  
   $def("_kltp8w", "fileInput", ["Generators","viewof fileInput"], _kltp8w);  
   $def("_zsh4v4", "plainFile", [], _zsh4v4);  
   $def("_5jfk3a", "sampleFileAttachment", ["DataTransfer","plainFile","viewof fileInput","Event"], _5jfk3a);  
-  $def("_1mhy1zd", "all_module_files", ["attachments","main","getFileAttachmentsMap"], _1mhy1zd);  
+  $def("_1mhy1zd", "all_module_files", ["attachments","main","fileAttachmentEntries"], _1mhy1zd);  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("thisModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("thisModule", _));
@@ -45233,8 +45285,11 @@ Themes are sourced from NotebookKit. A theme is fetched *once* from Github once 
 const _17bj13d = function _9(disk_svg){return(
 disk_svg()
 )};
-const _fl78rz = function _disk_svg(html){return(
-fill => html`<svg ${ fill ? `fill="${ fill }" ` : '' }width="50px" height="50px" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect height="4" width="4" x="20" y="50"/><rect height="4" width="16" x="28" y="50"/><path d="M32,38a8,8,0,1,0-8-8A8.009,8.009,0,0,0,32,38Zm0-12a4,4,0,1,1-4,4A4,4,0,0,1,32,26Z"/><path d="M6,62H58a2,2,0,0,0,2-2V15a2,2,0,0,0-.586-1.414l-11-11A2,2,0,0,0,47,2H6A2,2,0,0,0,4,4V60A2,2,0,0,0,6,62Zm42-4H16V46H48ZM16,6H31v4h4V6h4v8H16ZM8,6h4V16a2,2,0,0,0,2,2H41a2,2,0,0,0,2-2V6h3.172L56,15.829V58H52V44a2,2,0,0,0-2-2H14a2,2,0,0,0-2,2V58H8Z"/></svg>`
+const _diskmk = function _disk_svg_markup(){return(
+fill => `<svg ${ fill ? `fill="${ fill }" ` : '' }width="50px" height="50px" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect height="4" width="4" x="20" y="50"/><rect height="4" width="16" x="28" y="50"/><path d="M32,38a8,8,0,1,0-8-8A8.009,8.009,0,0,0,32,38Zm0-12a4,4,0,1,1-4,4A4,4,0,0,1,32,26Z"/><path d="M6,62H58a2,2,0,0,0,2-2V15a2,2,0,0,0-.586-1.414l-11-11A2,2,0,0,0,47,2H6A2,2,0,0,0,4,4V60A2,2,0,0,0,6,62Zm42-4H16V46H48ZM16,6H31v4h4V6h4v8H16ZM8,6h4V16a2,2,0,0,0,2,2H41a2,2,0,0,0,2-2V6h3.172L56,15.829V58H52V44a2,2,0,0,0-2-2H14a2,2,0,0,0-2,2V58H8Z"/></svg>`
+)};
+const _fl78rz = function _disk_svg(html,disk_svg_markup){return(
+fill => html([disk_svg_markup(fill)])
 )};
 const _ibwdcx = function _11(md){return(
 md`## Implementation`
@@ -45714,7 +45769,7 @@ const _4zsqot = function _actionHandler(Inputs,getSourceModule,notebook_name,_ru
     }
   };
 };
-const _lhn762 = function _exportToHTML(_runtime,cssForTheme,css,location,keepalive,exporter_module,$0,additionalMainUrl,resolutionsPin,resolveHeadless,defaultExportOptions,defaultViewHash,resolveExportHash,Runtime){return(
+const _lhn762 = function _exportToHTML(_runtime,cssForTheme,css,location,keepalive,exporter_module,$0,additionalMainUrl,resolutionsPin,resolveHeadless,resolvePrerender,defaultExportOptions,defaultViewHash,resolveExportHash,Runtime){return(
 async function exportToHTML({mains = new Map(), runtime = _runtime, options = {}} = {}) {
         // Callers hand in the LIVE runtime.mains (actionHandler does exactly that) and
         // everything below adds to this map — the extra mains especially. Mutating it writes an
@@ -45797,9 +45852,7 @@ async function exportToHTML({mains = new Map(), runtime = _runtime, options = {}
         }
         // Prerender defaults ON (matching the exporter UI toggle); only an explicit
         // "prerender": false in bootconf.json turns it off. Flag persists across re-exports.
-        if (options.prerender == null) {
-            options.prerender = conf.prerender !== false;
-        }
+        options.prerender = resolvePrerender(options.prerender, conf.prerender);
         // Snapshot the live lopepage-2 DOM (only when exporting this running notebook).
         // The snapshot keeps its id="lopepage-2" and scoped styles unchanged; book() emits it
         // as light DOM (so parsers read it) and hoists it into a shadow root before boot, so
@@ -45878,130 +45931,6 @@ async function exportToHTML({mains = new Map(), runtime = _runtime, options = {}
         return response;
     }
 )};
-const _stub001 = function _stubModuleSlugs(isModuleVar,isDynamicVar){return(
-// Names the modules that reached a runtime as an import but never instantiated. Such a module holds
-// only its own import bridges and no cells, and generate_define then emits a define() with an import
-// preamble and nothing in it -- a stub that looks like a module and defines nothing, so every
-// importer silently gets undefined with no error badge. Measured 2026-09-24 on an exporter-3
-// exported from old.observablehq.com: editor-5 shipped 2901 bytes / 0 definitions against 220 real
-// cells, dataflow-templating 501 against 91, and lopepage-2 -- which imports attachContextManu,
-// auto_attach and viewof attachContextManu from editor-5 -- booted to a blank page with 0 panes,
-// 0 error badges and 0 page errors, because an unmet import on a lazy runtime never resolves and
-// never throws.
-//
-// Takes the NAMES map (module -> {name}), not a runtime. A bridge variable's `_value` is the wrong
-// signal: moduleMap resolves imports through its own cache, and `_value` is only assigned when the
-// runtime COMPUTES the variable, which needs observation -- measured the same day, editor-5's bridge
-// still had no `_value` after moduleMap's batch force-load, in every runtime. The names map holds
-// real Module objects, and every one of them carries `_runtime`.
-(named, {isModuleVar: isMod = isModuleVar, isDynamicVar: isDyn = isDynamicVar} = {}) => {
-  // Several entries can share a name -- the host copy and an isolated-runtime copy of the same
-  // module. Only a name where NO copy has cells needs repairing: js-toolchain and
-  // observablejs-toolchain both appear with 0 cells in the isolated runtime while their host copies
-  // carry 47 and 210, and the block that ships is chosen by cell count, so they are already fine.
-  const cellsByName = new Map();
-  const liveNames = new Set();
-  for (const [module, info] of named) {
-    const name = info?.name;
-    if (typeof name !== 'string')
-      continue;
-    const own = module._runtime;
-    const vars = own ? [...own._variables].filter(v => v._module === module) : [];
-    // A dynamic variable means the module is being authored live in this page (create_module over
-    // the pairing channel), not an import that failed to instantiate. There is no published copy to
-    // fetch, so asking for one would 404 on every export. Leave it alone.
-    if (vars.some(v => isDyn(v)))
-      liveNames.add(name);
-    const cells = vars.filter(v => !isMod(v) && !isDyn(v)).length;
-    cellsByName.set(name, Math.max(cellsByName.get(name) ?? 0, cells));
-  }
-  const slugs = [];
-  for (const [name, cells] of cellsByName) {
-    if (cells > 0 || liveNames.has(name))
-      continue;
-    // Only a published spelling can be fetched: `@ns/slug`, or `d/<hash>` for a shared document.
-    // This also drops `builtin`, `main`, and any `<unknown …>` the resolver could not name.
-    if (!/^(@[^/]+\/[^/]+|d\/[a-f0-9]{16}(@\d+)?)$/.test(name))
-      continue;
-    slugs.push(name);
-  }
-  return slugs;
-}
-)};
-const _stub002 = function _test_stubModuleSlugs_names_a_module_with_no_cells(expect,stubModuleSlugs)
-{
-  // A module built from cells and one built only from import bridges, as included_modules holds
-  // them: real Module objects, each carrying the runtime that owns it.
-  const moduleOf = vars => {
-    const m = {};
-    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
-    return m;
-  };
-  const stub = moduleOf([{ _name: 'module 9' }, { _name: 'module 12' }]);
-  const real = moduleOf([{ _name: 'cellMap' }, { _name: 'module 3' }]);
-  const named = new Map([
-    [stub, { name: '@tomlarkworthy/editor-5' }],
-    [real, { name: '@tomlarkworthy/cell-map' }]
-  ]);
-  expect(stubModuleSlugs(named)).toEqual(['@tomlarkworthy/editor-5']);
-  return 'ok';
-};
-const _stub003 = function _test_stubModuleSlugs_spares_a_name_whose_other_copy_has_cells(expect,stubModuleSlugs)
-{
-  // The js-toolchain / observablejs-toolchain case, measured 2026-09-24: an empty copy in the
-  // isolated runtime and a populated one in the host. The block that ships is chosen by cell count,
-  // so nothing needs fetching and re-fetching it would only add a duplicate.
-  const moduleOf = vars => {
-    const m = {};
-    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
-    return m;
-  };
-  const empty = moduleOf([{ _name: 'module 1' }, { _name: 'module 2' }]);
-  const full = moduleOf([{ _name: 'compile' }, { _name: 'decompile' }]);
-  const named = new Map([
-    [empty, { name: '@tomlarkworthy/js-toolchain' }],
-    [full, { name: '@tomlarkworthy/js-toolchain' }]
-  ]);
-  expect(stubModuleSlugs(named)).toEqual([]);
-  return 'ok';
-};
-const _stub004 = function _test_stubModuleSlugs_skips_a_name_it_cannot_fetch(expect,stubModuleSlugs)
-{
-  // Only a published spelling can be fetched. `builtin` and a resolver placeholder are empty by
-  // nature; asking api.observablehq.com for them would 404 on every export.
-  const moduleOf = vars => {
-    const m = {};
-    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
-    return m;
-  };
-  const named = new Map([
-    [moduleOf([]), { name: 'builtin' }],
-    [moduleOf([]), { name: '<unknown 0.503951547926479>' }],
-    [moduleOf([{ _name: 'module 1' }]), { name: 'd/57d79353bac56631@44' }]
-  ]);
-  // The document-id form IS fetchable, so it survives while the other two are dropped.
-  expect(stubModuleSlugs(named)).toEqual(['d/57d79353bac56631@44']);
-  return 'ok';
-};
-const _stub005 = function _test_stubModuleSlugs_leaves_a_live_authored_module_alone(expect,stubModuleSlugs)
-{
-  const moduleOf = vars => {
-    const m = {};
-    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
-    return m;
-  };
-  // A module created in the page over the pairing channel has dynamic variables and no published
-  // source. It looks cell-less to the counter, but fetching it would 404 on every export.
-  const live = moduleOf([
-    { _name: 'dynamic draft' },
-    { _name: 'module 1' }
-  ]);
-  expect(stubModuleSlugs(new Map([[
-    live,
-    { name: '@tomlarkworthy/scratch-notebook' }
-  ]]))).toEqual([]);
-  return 'ok';
-};
 const _amurl1 = function _additionalMainUrl(){return(
 function additionalMainUrl(spec, resolutions) {
   // Callers name a main `@ns/slug`; choosing the URL is ours. This is the form Notebook Kit
@@ -46025,49 +45954,53 @@ function additionalMainUrl(spec, resolutions) {
   return resolutions ? `${url}&resolutions=${resolutions}` : url;
 }
 )};
-const _dm1 = function _defaultExportOptions(){return(
-function defaultExportOptions({hasBootconf, additionalMains, headless}) {
-  // Exporting from observablehq.com there is no bootconf and no extra mains, so the export had no
-  // frame and no headless flag: it opened as a bare stack of inspector output. Every one of the 243
-  // corpus notebooks already carries a lopepage main and headless:true, so this default only ever
-  // fires on that no-config path and leaves configured exports byte-identical.
-  // "absence of mains AND config" -- both, not either. A user who typed extra mains on
-  // observablehq.com has said what they want the export to boot, and must not silently also get
-  // headless:true they never asked for.
-  const out = {};
-  if (hasBootconf) return out;
-  if (additionalMains && additionalMains.length) return out;
-  out.additionalMains = ["@tomlarkworthy/lopepage-2"];
-  if (headless == null)
-    out.headless = true;
-  return out;
-}
-)};
-const _dm2 = function _test_defaultExportOptions_only_without_config(expect,defaultExportOptions)
+const _amurl2 = function _test_additionalMainUrl_expands_a_slug(expect,additionalMainUrl)
 {
-  // a notebook with a bootconf decides for itself; nothing is added
-  expect(defaultExportOptions({hasBootconf: true, additionalMains: [], headless: null})).toEqual({});
-  expect(defaultExportOptions({hasBootconf: true, additionalMains: ["@a/b"], headless: false})).toEqual({});
+  expect(additionalMainUrl("@tomlarkworthy/lopepage-2")).toBe(
+    "https://api.observablehq.com/@tomlarkworthy/lopepage-2.js?v=4"
+  );
   return "ok";
 };
-const _dm3 = function _test_defaultExportOptions_supplies_frame_and_headless(expect,defaultExportOptions)
+const _amurl3 = function _test_additionalMainUrl_passes_a_url_through(expect,additionalMainUrl)
 {
-  // the observablehq.com case: no bootconf, nothing typed
-  expect(defaultExportOptions({hasBootconf: false, additionalMains: [], headless: null})).toEqual({
-    additionalMains: ["@tomlarkworthy/lopepage-2"],
-    headless: true
-  });
+  // The escape hatch for a module that is not on Observable at all — canonical.json records
+  // several as `upstream: null`, and those can only ever be named by URL.
+  const u = "https://example.com/mod.js";
+  expect(additionalMainUrl(u)).toBe(u);
+  expect(additionalMainUrl("/@tomlarkworthy/lopepage-2.js?v=4")).toBe("/@tomlarkworthy/lopepage-2.js?v=4");
   return "ok";
 };
-const _dm4 = function _test_defaultExportOptions_respects_what_the_caller_said(expect,defaultExportOptions)
+const _amurl4 = function _test_additionalMainUrl_carries_the_hosts_pin(expect,additionalMainUrl)
 {
-  // an explicit choice always wins over the default, in both directions
-  // mains supplied -> the caller has configured the export; nothing is added, headless included
-  expect(defaultExportOptions({hasBootconf: false, additionalMains: ["@x/y"], headless: false})).toEqual({});
-  expect(defaultExportOptions({hasBootconf: false, additionalMains: ["@x/y"], headless: null})).toEqual({});
-  expect(defaultExportOptions({hasBootconf: false, additionalMains: [], headless: false})).toEqual({
-    additionalMains: ["@tomlarkworthy/lopepage-2"]
+  // This assertion used to be the opposite -- "assert we emit none" -- on the reasoning that a pin
+  // splits module identity. It is the other way round: the served document is pinned either way,
+  // so the only question is WHOSE set it joins, and unpinned joins the wrong one.
+  // Byte-identical to the specifier the page's own loaders carry -- that string IS the dedupe key.
+  expect(additionalMainUrl("@tomlarkworthy/runtime-sdk", "c5bd58fe29172a81@17342")).toBe(
+    "https://api.observablehq.com/@tomlarkworthy/runtime-sdk.js?v=4&resolutions=c5bd58fe29172a81@17342"
+  );
+  // No pin to join (a page whose loaders disagree, or carry none) emits none rather than a guess.
+  expect(additionalMainUrl("@tomlarkworthy/runtime-sdk").includes("resolutions")).toBe(false);
+  expect(additionalMainUrl("@tomlarkworthy/runtime-sdk", null).includes("resolutions")).toBe(false);
+  // An explicit URL is still the caller's business and is never rewritten.
+  expect(additionalMainUrl("https://example.com/mod.js", "c5bd58fe29172a81@17342")).toBe("https://example.com/mod.js");
+  return "ok";
+};
+const _e3trpin = function _test_resolutionsPin_reads_the_pages_own_loaders(expect,resolutionsPin)
+{
+  const L = (name, spec) => ({
+    _name: name,
+    _definition: `async () => runtime.module((await import("${ spec }")).default)`
   });
+  const pinned = (n) => L(`module ${ n }`, `/@tomlarkworthy/m${ n }.js?v=4&resolutions=c5bd58fe29172a81@17342`);
+  // every loader agreeing is the ordinary case on observablehq.com
+  expect(resolutionsPin({ _variables: [pinned(1), pinned(2), { _name: 'notAModule' }] })).toBe('c5bd58fe29172a81@17342');
+  // a loader with no pin (an already-exported notebook) contributes nothing either way
+  expect(resolutionsPin({ _variables: [pinned(1), L('module 3', '/@tomlarkworthy/m3.js?v=4')] })).toBe('c5bd58fe29172a81@17342');
+  // disagreement: there is no single set to join, so join none
+  expect(resolutionsPin({ _variables: [pinned(1), L('module 4', '/@a/b.js?v=4&resolutions=f2dac8191520a531@4033')] })).toBe(null);
+  expect(resolutionsPin({ _variables: [] })).toBe(null);
+  expect(resolutionsPin(undefined)).toBe(null);
   return "ok";
 };
 const _dvh1 = function _defaultViewHash(){return(
@@ -46234,6 +46167,51 @@ const _fstem2 = function _test_fileStem(expect,fileStem)
   expect(fileStem('')).toBe('notebook');
   return "ok";
 };
+const _dm1 = function _defaultExportOptions(){return(
+function defaultExportOptions({hasBootconf, additionalMains, headless}) {
+  // Exporting from observablehq.com there is no bootconf and no extra mains, so the export had no
+  // frame and no headless flag: it opened as a bare stack of inspector output. Every one of the 243
+  // corpus notebooks already carries a lopepage main and headless:true, so this default only ever
+  // fires on that no-config path and leaves configured exports byte-identical.
+  // "absence of mains AND config" -- both, not either. A user who typed extra mains on
+  // observablehq.com has said what they want the export to boot, and must not silently also get
+  // headless:true they never asked for.
+  const out = {};
+  if (hasBootconf) return out;
+  if (additionalMains && additionalMains.length) return out;
+  out.additionalMains = ["@tomlarkworthy/lopepage-2"];
+  if (headless == null)
+    out.headless = true;
+  return out;
+}
+)};
+const _dm2 = function _test_defaultExportOptions_only_without_config(expect,defaultExportOptions)
+{
+  // a notebook with a bootconf decides for itself; nothing is added
+  expect(defaultExportOptions({hasBootconf: true, additionalMains: [], headless: null})).toEqual({});
+  expect(defaultExportOptions({hasBootconf: true, additionalMains: ["@a/b"], headless: false})).toEqual({});
+  return "ok";
+};
+const _dm3 = function _test_defaultExportOptions_supplies_frame_and_headless(expect,defaultExportOptions)
+{
+  // the observablehq.com case: no bootconf, nothing typed
+  expect(defaultExportOptions({hasBootconf: false, additionalMains: [], headless: null})).toEqual({
+    additionalMains: ["@tomlarkworthy/lopepage-2"],
+    headless: true
+  });
+  return "ok";
+};
+const _dm4 = function _test_defaultExportOptions_respects_what_the_caller_said(expect,defaultExportOptions)
+{
+  // an explicit choice always wins over the default, in both directions
+  // mains supplied -> the caller has configured the export; nothing is added, headless included
+  expect(defaultExportOptions({hasBootconf: false, additionalMains: ["@x/y"], headless: false})).toEqual({});
+  expect(defaultExportOptions({hasBootconf: false, additionalMains: ["@x/y"], headless: null})).toEqual({});
+  expect(defaultExportOptions({hasBootconf: false, additionalMains: [], headless: false})).toEqual({
+    additionalMains: ["@tomlarkworthy/lopepage-2"]
+  });
+  return "ok";
+};
 const _rh1 = function _resolveHeadless(){return(
 function resolveHeadless(optionValue, confValue) {
   // An explicit false must survive. The old guard was `if (!options.headless)`, which cannot
@@ -46263,6 +46241,35 @@ const _rh4 = function _test_resolveHeadless_explicit_true_wins(expect,resolveHea
 {
   expect(resolveHeadless(true, false)).toBe(true);
   expect(resolveHeadless(true, undefined)).toBe(true);
+  return "ok";
+};
+const _rp1 = function _resolvePrerender(){return(
+function resolvePrerender(optionValue, confValue) {
+  // defaults ON; only an explicit false, from the caller or from bootconf, turns it off
+  return optionValue != null ? !!optionValue : confValue !== false;
+}
+)};
+const _rp2 = function _bootconfPrerenderLine(){return(
+function bootconfPrerenderLine(prerender) {
+  // write false too: a missing flag reads as on, so omitting it loses an opt-out on the next export
+  return prerender === false ? `,\n  "prerender": false` : prerender ? `,\n  "prerender": true` : "";
+}
+)};
+const _rp3 = function _test_prerender_opt_out_survives_a_round_trip(expect,resolvePrerender,bootconfPrerenderLine)
+{
+  // the regression: an opt-out lasted one save because false was never written back
+  const written = JSON.parse(`{"headless": true${bootconfPrerenderLine(false)}}`);
+  expect(written.prerender).toBe(false);
+  expect(resolvePrerender(undefined, written.prerender)).toBe(false);
+  expect(JSON.parse(`{"a": 1${bootconfPrerenderLine(true)}}`).prerender).toBe(true);
+  return "ok";
+};
+const _rp4 = function _test_resolvePrerender_defaults_on(expect,resolvePrerender)
+{
+  expect(resolvePrerender(undefined, undefined)).toBe(true);
+  expect(resolvePrerender(undefined, true)).toBe(true);
+  expect(resolvePrerender(false, true)).toBe(false);
+  expect(resolvePrerender(true, false)).toBe(true);
   return "ok";
 };
 const _amain1 = function _parseAdditionalMains(){return(
@@ -46296,55 +46303,6 @@ const _amain4 = function _test_parseAdditionalMains_keeps_urls_intact(expect,par
 {
   const u = "https://example.com/mod.js?v=4";
   expect(parseAdditionalMains(u)).toEqual([u]);
-  return "ok";
-};
-const _amurl2 = function _test_additionalMainUrl_expands_a_slug(expect,additionalMainUrl)
-{
-  expect(additionalMainUrl("@tomlarkworthy/lopepage-2")).toBe(
-    "https://api.observablehq.com/@tomlarkworthy/lopepage-2.js?v=4"
-  );
-  return "ok";
-};
-const _amurl3 = function _test_additionalMainUrl_passes_a_url_through(expect,additionalMainUrl)
-{
-  // The escape hatch for a module that is not on Observable at all — canonical.json records
-  // several as `upstream: null`, and those can only ever be named by URL.
-  const u = "https://example.com/mod.js";
-  expect(additionalMainUrl(u)).toBe(u);
-  expect(additionalMainUrl("/@tomlarkworthy/lopepage-2.js?v=4")).toBe("/@tomlarkworthy/lopepage-2.js?v=4");
-  return "ok";
-};
-const _amurl4 = function _test_additionalMainUrl_carries_the_hosts_pin(expect,additionalMainUrl)
-{
-  // This assertion used to be the opposite -- "assert we emit none" -- on the reasoning that a pin
-  // splits module identity. It is the other way round: the served document is pinned either way,
-  // so the only question is WHOSE set it joins, and unpinned joins the wrong one.
-  // Byte-identical to the specifier the page's own loaders carry -- that string IS the dedupe key.
-  expect(additionalMainUrl("@tomlarkworthy/runtime-sdk", "c5bd58fe29172a81@17342")).toBe(
-    "https://api.observablehq.com/@tomlarkworthy/runtime-sdk.js?v=4&resolutions=c5bd58fe29172a81@17342"
-  );
-  // No pin to join (a page whose loaders disagree, or carry none) emits none rather than a guess.
-  expect(additionalMainUrl("@tomlarkworthy/runtime-sdk").includes("resolutions")).toBe(false);
-  expect(additionalMainUrl("@tomlarkworthy/runtime-sdk", null).includes("resolutions")).toBe(false);
-  // An explicit URL is still the caller's business and is never rewritten.
-  expect(additionalMainUrl("https://example.com/mod.js", "c5bd58fe29172a81@17342")).toBe("https://example.com/mod.js");
-  return "ok";
-};
-const _e3trpin = function _test_resolutionsPin_reads_the_pages_own_loaders(expect,resolutionsPin)
-{
-  const L = (name, spec) => ({
-    _name: name,
-    _definition: `async () => runtime.module((await import("${ spec }")).default)`
-  });
-  const pinned = (n) => L(`module ${ n }`, `/@tomlarkworthy/m${ n }.js?v=4&resolutions=c5bd58fe29172a81@17342`);
-  // every loader agreeing is the ordinary case on observablehq.com
-  expect(resolutionsPin({ _variables: [pinned(1), pinned(2), { _name: 'notAModule' }] })).toBe('c5bd58fe29172a81@17342');
-  // a loader with no pin (an already-exported notebook) contributes nothing either way
-  expect(resolutionsPin({ _variables: [pinned(1), L('module 3', '/@tomlarkworthy/m3.js?v=4')] })).toBe('c5bd58fe29172a81@17342');
-  // disagreement: there is no single set to join, so join none
-  expect(resolutionsPin({ _variables: [pinned(1), L('module 4', '/@a/b.js?v=4&resolutions=f2dac8191520a531@4033')] })).toBe(null);
-  expect(resolutionsPin({ _variables: [] })).toBe(null);
-  expect(resolutionsPin(undefined)).toBe(null);
   return "ok";
 };
 const _43zr7 = function _getSourceModule(notebook_name,main,_runtime)
@@ -46649,6 +46607,130 @@ v => typeof v._name === 'string' && v._name.startsWith('module ')
 const _1vua7u7 = function _isDynamicVar(){return(
 v => typeof v._name === 'string' && v._name.startsWith('dynamic ')
 )};
+const _stub001 = function _stubModuleSlugs(isModuleVar,isDynamicVar){return(
+// Names the modules that reached a runtime as an import but never instantiated. Such a module holds
+// only its own import bridges and no cells, and generate_define then emits a define() with an import
+// preamble and nothing in it -- a stub that looks like a module and defines nothing, so every
+// importer silently gets undefined with no error badge. Measured 2026-09-24 on an exporter-3
+// exported from old.observablehq.com: editor-5 shipped 2901 bytes / 0 definitions against 220 real
+// cells, dataflow-templating 501 against 91, and lopepage-2 -- which imports attachContextManu,
+// auto_attach and viewof attachContextManu from editor-5 -- booted to a blank page with 0 panes,
+// 0 error badges and 0 page errors, because an unmet import on a lazy runtime never resolves and
+// never throws.
+//
+// Takes the NAMES map (module -> {name}), not a runtime. A bridge variable's `_value` is the wrong
+// signal: moduleMap resolves imports through its own cache, and `_value` is only assigned when the
+// runtime COMPUTES the variable, which needs observation -- measured the same day, editor-5's bridge
+// still had no `_value` after moduleMap's batch force-load, in every runtime. The names map holds
+// real Module objects, and every one of them carries `_runtime`.
+(named, {isModuleVar: isMod = isModuleVar, isDynamicVar: isDyn = isDynamicVar} = {}) => {
+  // Several entries can share a name -- the host copy and an isolated-runtime copy of the same
+  // module. Only a name where NO copy has cells needs repairing: js-toolchain and
+  // observablejs-toolchain both appear with 0 cells in the isolated runtime while their host copies
+  // carry 47 and 210, and the block that ships is chosen by cell count, so they are already fine.
+  const cellsByName = new Map();
+  const liveNames = new Set();
+  for (const [module, info] of named) {
+    const name = info?.name;
+    if (typeof name !== 'string')
+      continue;
+    const own = module._runtime;
+    const vars = own ? [...own._variables].filter(v => v._module === module) : [];
+    // A dynamic variable means the module is being authored live in this page (create_module over
+    // the pairing channel), not an import that failed to instantiate. There is no published copy to
+    // fetch, so asking for one would 404 on every export. Leave it alone.
+    if (vars.some(v => isDyn(v)))
+      liveNames.add(name);
+    const cells = vars.filter(v => !isMod(v) && !isDyn(v)).length;
+    cellsByName.set(name, Math.max(cellsByName.get(name) ?? 0, cells));
+  }
+  const slugs = [];
+  for (const [name, cells] of cellsByName) {
+    if (cells > 0 || liveNames.has(name))
+      continue;
+    // Only a published spelling can be fetched: `@ns/slug`, or `d/<hash>` for a shared document.
+    // This also drops `builtin`, `main`, and any `<unknown …>` the resolver could not name.
+    if (!/^(@[^/]+\/[^/]+|d\/[a-f0-9]{16}(@\d+)?)$/.test(name))
+      continue;
+    slugs.push(name);
+  }
+  return slugs;
+}
+)};
+const _stub002 = function _test_stubModuleSlugs_names_a_module_with_no_cells(expect,stubModuleSlugs)
+{
+  // A module built from cells and one built only from import bridges, as included_modules holds
+  // them: real Module objects, each carrying the runtime that owns it.
+  const moduleOf = vars => {
+    const m = {};
+    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
+    return m;
+  };
+  const stub = moduleOf([{ _name: 'module 9' }, { _name: 'module 12' }]);
+  const real = moduleOf([{ _name: 'cellMap' }, { _name: 'module 3' }]);
+  const named = new Map([
+    [stub, { name: '@tomlarkworthy/editor-5' }],
+    [real, { name: '@tomlarkworthy/cell-map' }]
+  ]);
+  expect(stubModuleSlugs(named)).toEqual(['@tomlarkworthy/editor-5']);
+  return 'ok';
+};
+const _stub003 = function _test_stubModuleSlugs_spares_a_name_whose_other_copy_has_cells(expect,stubModuleSlugs)
+{
+  // The js-toolchain / observablejs-toolchain case, measured 2026-09-24: an empty copy in the
+  // isolated runtime and a populated one in the host. The block that ships is chosen by cell count,
+  // so nothing needs fetching and re-fetching it would only add a duplicate.
+  const moduleOf = vars => {
+    const m = {};
+    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
+    return m;
+  };
+  const empty = moduleOf([{ _name: 'module 1' }, { _name: 'module 2' }]);
+  const full = moduleOf([{ _name: 'compile' }, { _name: 'decompile' }]);
+  const named = new Map([
+    [empty, { name: '@tomlarkworthy/js-toolchain' }],
+    [full, { name: '@tomlarkworthy/js-toolchain' }]
+  ]);
+  expect(stubModuleSlugs(named)).toEqual([]);
+  return 'ok';
+};
+const _stub004 = function _test_stubModuleSlugs_skips_a_name_it_cannot_fetch(expect,stubModuleSlugs)
+{
+  // Only a published spelling can be fetched. `builtin` and a resolver placeholder are empty by
+  // nature; asking api.observablehq.com for them would 404 on every export.
+  const moduleOf = vars => {
+    const m = {};
+    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
+    return m;
+  };
+  const named = new Map([
+    [moduleOf([]), { name: 'builtin' }],
+    [moduleOf([]), { name: '<unknown 0.503951547926479>' }],
+    [moduleOf([{ _name: 'module 1' }]), { name: 'd/57d79353bac56631@44' }]
+  ]);
+  // The document-id form IS fetchable, so it survives while the other two are dropped.
+  expect(stubModuleSlugs(named)).toEqual(['d/57d79353bac56631@44']);
+  return 'ok';
+};
+const _stub005 = function _test_stubModuleSlugs_leaves_a_live_authored_module_alone(expect,stubModuleSlugs)
+{
+  const moduleOf = vars => {
+    const m = {};
+    m._runtime = { _variables: vars.map(v => ({ ...v, _module: m })) };
+    return m;
+  };
+  // A module created in the page over the pairing channel has dynamic variables and no published
+  // source. It looks cell-less to the counter, but fetching it would 404 on every export.
+  const live = moduleOf([
+    { _name: 'dynamic draft' },
+    { _name: 'module 1' }
+  ]);
+  expect(stubModuleSlugs(new Map([[
+    live,
+    { name: '@tomlarkworthy/scratch-notebook' }
+  ]]))).toEqual([]);
+  return 'ok';
+};
 const _e3nks = function _nkShape(acorn)
 {
   // what a definition's syntax says Notebook Kit emitted; memoised per definition function
@@ -46819,6 +46901,48 @@ const _e3tnks = function _test_nkShape_reads_import_cells(expect,nkShape)
   expect(nkShape('(display) => {\ndisplay(1);\n}').expression).toBe(false);
   return 'ok';
 };
+const _e3tnbf = function _test_networking_script_resolves_in_a_blob_fork(networking_script,expect){return(
+(async () => {
+  // a fork opens as a blob: document; the module an import cell asks for is a block in that document
+  const tag = "scr" + "ipt";
+  // a blob: frame from a file:// page is cross-origin, so the frame reports back by message
+  const probe = `try {
+    parent.postMessage({
+      href: location.href,
+      baseURI: document.baseURI,
+      resolved: esmsInitOptions.resolve(new URL("/api/import/@u/lib", document.baseURI), "file://@u/app", () => "unresolved"),
+      link: String(new URL("#view=x", document.baseURI))
+    }, "*");
+  } catch (error) {
+    parent.postMessage({error: String(error)}, "*");
+  }`;
+  const html = `<!doctype html><${tag} type="text/plain" id="@u/lib" data-mime="application/javascript">export default 1</${tag}><${tag}>${networking_script}</${tag}><${tag}>${probe}</${tag}>`;
+  const url = URL.createObjectURL(new window.Blob([html], {type: "text/html"}));
+  const frame = document.createElement("iframe");
+  frame.style.display = "none";
+  let listener;
+  try {
+    const report = new Promise((resolve, reject) => {
+      listener = (event) => event.source === frame.contentWindow && resolve(event.data);
+      window.addEventListener("message", listener);
+      setTimeout(() => reject(new Error("the blob: frame did not report within 5s")), 5000);
+    });
+    frame.src = url;
+    document.body.appendChild(frame);
+    const {error, href, baseURI, resolved, link} = await report;
+    expect(error).toBeUndefined();
+    expect(resolved).toBe("file://@u/lib");
+    // a URL that parsed before is unchanged, so links built from document.baseURI still point at the fork
+    expect(baseURI).toBe(href);
+    expect(link).toBe(href + "#view=x");
+    return "ok";
+  } finally {
+    window.removeEventListener("message", listener);
+    frame.remove();
+    URL.revokeObjectURL(url);
+  }
+})()
+)};
 const _9cxfm9 = function _isImportBridged(isNkImportCell)
 {
   return function isImportBridged(v) {
@@ -47022,24 +47146,6 @@ const _kxkh98 = async function _module_specs(task,included_modules,TRACE_MODULE,
 const _1r3eg9r = function _findImports(){return(
 cells => [...cells.keys()].filter(name => typeof name === 'string' && name.startsWith('module ')).map(name => name.replace('module ', ''))
 )};
-const _15bukmh = function _getFileAttachments(){return(
-module => {
-  let fileMap;
-  const FileAttachment = module._builtins.get('FileAttachment');
-  const backup_get = Map.prototype.get;
-  const backup_has = Map.prototype.has;
-  Map.prototype.has = Map.prototype.get = function (...args) {
-    fileMap = this;
-  };
-  try {
-    FileAttachment('');
-  } catch (e) {
-  }
-  Map.prototype.has = backup_has;
-  Map.prototype.get = backup_get;
-  return fileMap;
-}
-)};
 const _1omzjc4 = function _streamingModuleOrder(){return(
 (mainNames, specByName, blockByName) => {
     // Small blocks first, so each one unblocks the parser sooner: bootconf-declared mains lead (they
@@ -47061,7 +47167,7 @@ const _1omzjc4 = function _streamingModuleOrder(){return(
     ];
   }
 )};
-const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,module_specs,lopemodule,streamingModuleOrder,lopebook){return(
+const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,module_specs,lopemodule,streamingModuleOrder,lopebook,bootconfPrerenderLine){return(
 (async () => {
   const cssBlocks = task.options.style
     .map(([url, content]) => inlineModule(url, content, { mime: "text/css" }))
@@ -47097,7 +47203,7 @@ const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shi
     task.options.tickDelayMs != null
       ? `,\n  "tickDelayMs": ${JSON.stringify(task.options.tickDelayMs)}`
       : "";
-  const prerenderLine = task.options.prerender ? `,\n  "prerender": true` : "";
+  const prerenderLine = bootconfPrerenderLine(task.options.prerender);
   const bootconfBlock =
     `<script id="bootconf.json"
         type="text/plain"
@@ -47300,17 +47406,6 @@ const _1xx9ynh = function _exportModuleJS(_runtime,buildModuleNames,isModuleVar,
   };
   return fn;
 };
-const _udwrns = function _generate_module_source(generate_definitions,generate_define,nkCellStates,nkImportOwners,orderForEmission){return(
-async (spec, variables, fileAttachments, {moduleNames} = {}) => {
-  const states = nkCellStates(variables);
-  const owners = nkImportOwners(variables);
-  // states and owners are built from the caller's order; only emission is reordered
-  const ordered = orderForEmission(variables, states);
-  return `
-${ generate_definitions(ordered, { states, owners }) }
-${ await generate_define(spec, ordered, fileAttachments, { moduleNames, states, owners }) }`;
-}
-)};
 const _e3ord = function _orderForEmission(){return(
 (variables, states) => {
   // Notebook Kit registers cells in authoring order, but the runtime enumerates them back to front,
@@ -47341,6 +47436,17 @@ const _e3tord = function _test_orderForEmission(expect,orderForEmission)
   expect(input.map(v => v._name)).toEqual(['a', 'b', 'c']);
   return 'ok';
 };
+const _udwrns = function _generate_module_source(generate_definitions,generate_define,nkCellStates,nkImportOwners,orderForEmission){return(
+async (spec, variables, fileAttachments, {moduleNames} = {}) => {
+  const states = nkCellStates(variables);
+  const owners = nkImportOwners(variables);
+  // states and owners are built from the caller's order; only emission is reordered
+  const ordered = orderForEmission(variables, states);
+  return `
+${ generate_definitions(ordered, { states, owners }) }
+${ await generate_define(spec, ordered, fileAttachments, { moduleNames, states, owners }) }`;
+}
+)};
 const _19ft5zb = function _generate_definitions(variableToDefinition,nkExtras){return(
 (variables, {states, owners} = {}) => {
   const extras = nkExtras(variables, states);
@@ -47916,24 +48022,6 @@ const _e3tvtd = async function _test_variableToDefine_never_imports_a_name_from_
   expect(line.includes('@tomlarkworthy/lopepage-2')).toBe(false);
   return 'ok';
 };
-const _e3tvtd2 = async function _test_variableToDefine_emits_nothing_rather_than_a_self_import(expect,variableToDefine)
-{
-  // Nothing else holds the name. Emitting no line loses the bridge; emitting a self-import ships a
-  // definition that depends on itself, which the CHILD then cannot resolve -- so prefer nothing.
-  const self = { _scope: new Map() };
-  const v = {
-    _name: 'cellMap',
-    _module: self,
-    _inputs: [{ _name: '@variable' }],
-    _definition: function (_) {
-      return _.import('cellMap', _);
-    }
-  };
-  self._scope.set('cellMap', v);
-  const moduleNames = new Map([[self, { name: '@tomlarkworthy/exporter-3' }]]);
-  expect(await variableToDefine(v, { moduleNames })).toEqual([]);
-  return 'ok';
-};
 const _e3tvtd3 = async function _test_variableToDefine_never_names_an_unnameable_module(expect,variableToDefine)
 {
   // moduleNames mints `<unknown ${Math.random()}>` for a module it cannot name, and a host runtime
@@ -48000,6 +48088,24 @@ const _e3tvtd4 = async function _test_variableToDefine_takes_an_unnamed_source_o
   ]);
   const [line] = await variableToDefine(v, { moduleNames });
   expect(line.includes('<unknown 0.5>')).toBe(true);
+  return 'ok';
+};
+const _e3tvtd2 = async function _test_variableToDefine_emits_nothing_rather_than_a_self_import(expect,variableToDefine)
+{
+  // Nothing else holds the name. Emitting no line loses the bridge; emitting a self-import ships a
+  // definition that depends on itself, which the CHILD then cannot resolve -- so prefer nothing.
+  const self = { _scope: new Map() };
+  const v = {
+    _name: 'cellMap',
+    _module: self,
+    _inputs: [{ _name: '@variable' }],
+    _definition: function (_) {
+      return _.import('cellMap', _);
+    }
+  };
+  self._scope.set('cellMap', v);
+  const moduleNames = new Map([[self, { name: '@tomlarkworthy/exporter-3' }]]);
+  expect(await variableToDefine(v, { moduleNames })).toEqual([]);
   return 'ok';
 };
 const _8rymrb = function _62(md){return(
@@ -48077,48 +48183,6 @@ const _158qnvp = function _test_networking_script_is_streaming(networking_script
   expect(src.includes('if (window.__lopeStreaming && isNotebook(id)) return')).toBe(true);
   return 'ok';
 };
-const _e3tnbf = function _test_networking_script_resolves_in_a_blob_fork(networking_script,expect){return(
-(async () => {
-  // a fork opens as a blob: document; the module an import cell asks for is a block in that document
-  const tag = "scr" + "ipt";
-  // a blob: frame from a file:// page is cross-origin, so the frame reports back by message
-  const probe = `try {
-    parent.postMessage({
-      href: location.href,
-      baseURI: document.baseURI,
-      resolved: esmsInitOptions.resolve(new URL("/api/import/@u/lib", document.baseURI), "file://@u/app", () => "unresolved"),
-      link: String(new URL("#view=x", document.baseURI))
-    }, "*");
-  } catch (error) {
-    parent.postMessage({error: String(error)}, "*");
-  }`;
-  const html = `<!doctype html><${tag} type="text/plain" id="@u/lib" data-mime="application/javascript">export default 1</${tag}><${tag}>${networking_script}</${tag}><${tag}>${probe}</${tag}>`;
-  const url = URL.createObjectURL(new window.Blob([html], {type: "text/html"}));
-  const frame = document.createElement("iframe");
-  frame.style.display = "none";
-  let listener;
-  try {
-    const report = new Promise((resolve, reject) => {
-      listener = (event) => event.source === frame.contentWindow && resolve(event.data);
-      window.addEventListener("message", listener);
-      setTimeout(() => reject(new Error("the blob: frame did not report within 5s")), 5000);
-    });
-    frame.src = url;
-    document.body.appendChild(frame);
-    const {error, href, baseURI, resolved, link} = await report;
-    expect(error).toBeUndefined();
-    expect(resolved).toBe("file://@u/lib");
-    // a URL that parsed before is unchanged, so links built from document.baseURI still point at the fork
-    expect(baseURI).toBe(href);
-    expect(link).toBe(href + "#view=x");
-    return "ok";
-  } finally {
-    window.removeEventListener("message", listener);
-    frame.remove();
-    URL.revokeObjectURL(url);
-  }
-})()
-)};
 const _1d9ux6v = function _test_lopebook_main_at_top_with_sentinel(lopebook,expect)
 {
   const MARK = '<!--USER_BLOCKS_MARK-->';
@@ -48235,22 +48299,6 @@ const _1didxs7 = function _test_restoreCanonicalImports(restoreCanonicalImports,
   // A string that merely mentions importShim is not a call.
   expect(R('async () => { const s = "call importShim(x) later"; return importShim("real"); }')).toBe('async () => { const s = "call importShim(x) later"; return import("real"); }');
 };
-const _ogm44p = function _test_restoreCanonicalImports_preserves_source(expect,restoreCanonicalImports)
-{
-  // Only the callee identifier changes, so the rest survives byte-for-byte —
-  // escodegen used to reformat the whole cell.
-  const src = [
-    'function _f() {',
-    "  // keep  this   comment",
-    "  const s = 'single-quoted';   /* and this */",
-    '  return importShim("tpl");',
-    '}'
-  ].join('\n');
-  expect(restoreCanonicalImports(src)).toBe(src.replace('return importShim("tpl")', 'return import("tpl")'));
-  // Unparseable input falls back to the original source.
-  const broken = 'async () => importShim("unclosed';
-  expect(restoreCanonicalImports(broken)).toBe(broken);
-};
 const _e3tkis = function _test_restoreKitImportSpecifiers(expect,restoreKitImportSpecifiers)
 {
   const R = restoreKitImportSpecifiers;
@@ -48270,6 +48318,22 @@ const _e3tkis = function _test_restoreKitImportSpecifiers(expect,restoreKitImpor
   const broken = 'const x = ("unclosed';
   expect(R(broken)).toBe(broken);
   return "ok";
+};
+const _ogm44p = function _test_restoreCanonicalImports_preserves_source(expect,restoreCanonicalImports)
+{
+  // Only the callee identifier changes, so the rest survives byte-for-byte —
+  // escodegen used to reformat the whole cell.
+  const src = [
+    'function _f() {',
+    "  // keep  this   comment",
+    "  const s = 'single-quoted';   /* and this */",
+    '  return importShim("tpl");',
+    '}'
+  ].join('\n');
+  expect(restoreCanonicalImports(src)).toBe(src.replace('return importShim("tpl")', 'return import("tpl")'));
+  // Unparseable input falls back to the original source.
+  const broken = 'async () => importShim("unclosed';
+  expect(restoreCanonicalImports(broken)).toBe(broken);
 };
 const _1vgrzwk = function _isNotebook(){return(
 id => /^(@[^/]+\/[^/]+|d\/[a-f0-9]{16})$/.test(id)
@@ -48709,9 +48773,16 @@ function getCompactISODate() {
 const _7vqfq9 = function _84(md){return(
 md`## Additional Tests`
 )};
-const _8765p8 = function _diskDataUrl(disk_svg){return(
-`data:image/svg+xml;base64,${ btoa(disk_svg('white').outerHTML).replaceAll('<?xml version="1.0" ?>', '').replaceAll('\n', '') }`
+const _8765p8 = function _diskDataUrl(disk_svg_markup){return(
+`data:image/svg+xml;base64,${ btoa(disk_svg_markup('white')) }`
 )};
+const _dkurlt = function _test_diskDataUrl_needs_no_dom(diskDataUrl,disk_svg_markup,lopebook,expect)
+{
+  // the favicon is built from the markup string alone, so lopebook runs where there is no DOM (a Worker)
+  expect(atob(diskDataUrl.slice('data:image/svg+xml;base64,'.length))).toBe(disk_svg_markup('white'));
+  expect(lopebook({ title: 't' })).toContain(`<link rel="icon" href="${ diskDataUrl }">`);
+  return 'ok';
+}
 const _z4k2or = function _task(flowQueue){return(
 flowQueue({ timeout_ms: 20000 })
 )};
@@ -48865,6 +48936,7 @@ const _m5xgn5 = function _test_streaming_order_smallest_first(expect,streamingMo
   expect(streamingModuleOrder([], tiedSpecs, tied).join(',')).toBe('@u/a,@u/b');
   return 'ok';
 };
+
 const _e3t00 = function _e3t00(md) {return (md`## Round-trip tests`);};
 const _e3t01 = function _exporterRoundTrip(acorn,isModuleVar,isDynamicVar) {
   // the define function's text can also appear inside a cell (this module's own template does), so locate the real export
@@ -49022,7 +49094,6 @@ const _e3t04 = function _test_exportModuleJS_every_page_module_loads(exporterRou
   return `ok: ${seen.size - skipped.length} modules, ${variables} variables` + (skipped.length ? `; not loaded, their file attachments need window.lopecode: ${skipped.join(", ")}` : "");
 })()
 )};
-
 export default function define(runtime, observer) {
   const main = runtime.module();
   const $def = (pid, name, deps, fn) => {
@@ -49040,6 +49111,7 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/dom-view", async () => runtime.module((await import("/@tomlarkworthy/dom-view.js?v=4")).default));  
   main.define("module @tomlarkworthy/module-map", async () => runtime.module((await import("/@tomlarkworthy/module-map.js?v=4")).default));  
   main.define("module @tomlarkworthy/runtime-sdk", async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));  
+  main.define("module @tomlarkworthy/fileattachments", async () => runtime.module((await import("/@tomlarkworthy/fileattachments.js?v=4")).default));  
   main.define("module @tomlarkworthy/jest-expect-standalone", async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));  
   main.define("module @tomlarkworthy/themes", async () => runtime.module((await import("/@tomlarkworthy/themes.js?v=4")).default));  
   main.define("module @tomlarkworthy/js-toolchain", async () => runtime.module((await import("/@tomlarkworthy/js-toolchain.js?v=4")).default));  
@@ -49052,7 +49124,8 @@ export default function define(runtime, observer) {
   $def("_mob2ng", null, ["md"], _mob2ng);  
   $def("_1n6u02c", null, ["md"], _1n6u02c);  
   $def("_17bj13d", null, ["disk_svg"], _17bj13d);  
-  $def("_fl78rz", "disk_svg", ["html"], _fl78rz);  
+  $def("_diskmk", "disk_svg_markup", [], _diskmk);
+  $def("_fl78rz", "disk_svg", ["html","disk_svg_markup"], _fl78rz);  
   $def("_ibwdcx", null, ["md"], _ibwdcx);  
   $def("_1p4bp3o", "exporter", ["actionHandler","css","keepalive","exporter_module","variable","domView","view","disk_svg","linkTo","Inputs","themes","viewof theme_assets"], _1p4bp3o);  
   $def("_14mjs7h", "copyTextToClipboard", ["globalThis"], _14mjs7h);  
@@ -49061,41 +49134,45 @@ export default function define(runtime, observer) {
   $def("_1u2ju69", "forkAnchor", ["exportAnchor"], _1u2ju69);  
   $def("_1a8n42w", "downloadAnchor", ["exportAnchor"], _1a8n42w);  
   $def("_4zsqot", "actionHandler", ["Inputs","getSourceModule","notebook_name","_runtime","exportToHTML","htmlToConsoleSnippet","copyTextToClipboard","view","linkTo","location","getCompactISODate","parseAdditionalMains","exportTitle","fileStem"], _4zsqot);  
-  $def("_lhn762", "exportToHTML", ["_runtime","cssForTheme","css","location","keepalive","exporter_module","viewof task","additionalMainUrl","resolutionsPin","resolveHeadless","defaultExportOptions","defaultViewHash","resolveExportHash","Runtime"], _lhn762);  
-  $def("_stub001", "stubModuleSlugs", ["isModuleVar","isDynamicVar"], _stub001);  
-  $def("_stub002", "test_stubModuleSlugs_names_a_module_with_no_cells", ["expect","stubModuleSlugs"], _stub002);  
-  $def("_stub003", "test_stubModuleSlugs_spares_a_name_whose_other_copy_has_cells", ["expect","stubModuleSlugs"], _stub003);  
-  $def("_stub004", "test_stubModuleSlugs_skips_a_name_it_cannot_fetch", ["expect","stubModuleSlugs"], _stub004);  
-  $def("_stub005", "test_stubModuleSlugs_leaves_a_live_authored_module_alone", ["expect","stubModuleSlugs"], _stub005);  
-  $def("_amurl1", "additionalMainUrl", [], _amurl1);  
-  $def("_dm1", "defaultExportOptions", [], _dm1);  
+  $def("_lhn762", "exportToHTML", ["_runtime","cssForTheme","css","location","keepalive","exporter_module","viewof task","additionalMainUrl","resolutionsPin","resolveHeadless","resolvePrerender","defaultExportOptions","defaultViewHash","resolveExportHash","Runtime"], _lhn762);
+  $def("_stub001", "stubModuleSlugs", ["isModuleVar","isDynamicVar"], _stub001);
+  $def("_stub002", "test_stubModuleSlugs_names_a_module_with_no_cells", ["expect","stubModuleSlugs"], _stub002);
+  $def("_stub003", "test_stubModuleSlugs_spares_a_name_whose_other_copy_has_cells", ["expect","stubModuleSlugs"], _stub003);
+  $def("_stub004", "test_stubModuleSlugs_skips_a_name_it_cannot_fetch", ["expect","stubModuleSlugs"], _stub004);
+  $def("_stub005", "test_stubModuleSlugs_leaves_a_live_authored_module_alone", ["expect","stubModuleSlugs"], _stub005);
+  $def("_amurl1", "additionalMainUrl", [], _amurl1);
+  $def("_dm1", "defaultExportOptions", [], _dm1);
   $def("_dm2", "test_defaultExportOptions_only_without_config", ["expect","defaultExportOptions"], _dm2);  
   $def("_dm3", "test_defaultExportOptions_supplies_frame_and_headless", ["expect","defaultExportOptions"], _dm3);  
   $def("_dm4", "test_defaultExportOptions_respects_what_the_caller_said", ["expect","defaultExportOptions"], _dm4);  
-  $def("_dvh1", "defaultViewHash", [], _dvh1);  
-  $def("_dvh2", "test_defaultViewHash_names_the_exported_notebook", ["expect","defaultViewHash"], _dvh2);  
-  $def("_dvh3", "test_defaultViewHash_uses_the_round_tripping_spelling", ["expect","defaultViewHash"], _dvh3);  
-  $def("_dvh4", "test_defaultViewHash_has_nothing_to_name", ["expect","defaultViewHash"], _dvh4);  
-  $def("_reh1", "resolveExportHash", [], _reh1);  
-  $def("_reh2", "test_resolveExportHash_inherits_the_notebooks_own_hash", ["expect","resolveExportHash"], _reh2);  
-  $def("_reh3", "test_resolveExportHash_prefers_the_live_location", ["expect","resolveExportHash"], _reh3);  
-  $def("_reh4", "test_resolveExportHash_defaults_only_without_config", ["expect","resolveExportHash"], _reh4);  
-  $def("_reh5", "test_resolveExportHash_drops_the_pairing_token", ["expect","resolveExportHash"], _reh5);  
-  $def("_etit1", "exportTitle", [], _etit1);  
-  $def("_etit2", "test_exportTitle_prefers_the_pages_title", ["expect","exportTitle"], _etit2);  
-  $def("_fstem1", "fileStem", [], _fstem1);  
-  $def("_fstem2", "test_fileStem", ["expect","fileStem"], _fstem2);  
-  $def("_rh1", "resolveHeadless", [], _rh1);  
-  $def("_rh2", "test_resolveHeadless_explicit_false_survives", ["expect","resolveHeadless"], _rh2);  
-  $def("_rh3", "test_resolveHeadless_absent_falls_back_to_bootconf", ["expect","resolveHeadless"], _rh3);  
-  $def("_rh4", "test_resolveHeadless_explicit_true_wins", ["expect","resolveHeadless"], _rh4);  
-  $def("_amain1", "parseAdditionalMains", [], _amain1);  
-  $def("_amain2", "test_parseAdditionalMains_splits_on_commas_and_spaces", ["expect","parseAdditionalMains"], _amain2);  
-  $def("_amain3", "test_parseAdditionalMains_empty_contributes_nothing", ["expect","parseAdditionalMains"], _amain3);  
-  $def("_amain4", "test_parseAdditionalMains_keeps_urls_intact", ["expect","parseAdditionalMains"], _amain4);  
-  $def("_amurl2", "test_additionalMainUrl_expands_a_slug", ["expect","additionalMainUrl"], _amurl2);  
-  $def("_amurl3", "test_additionalMainUrl_passes_a_url_through", ["expect","additionalMainUrl"], _amurl3);  
-  $def("_amurl4", "test_additionalMainUrl_carries_the_hosts_pin", ["expect","additionalMainUrl"], _amurl4);  
+  $def("_dvh1", "defaultViewHash", [], _dvh1);
+  $def("_dvh2", "test_defaultViewHash_names_the_exported_notebook", ["expect","defaultViewHash"], _dvh2);
+  $def("_dvh3", "test_defaultViewHash_uses_the_round_tripping_spelling", ["expect","defaultViewHash"], _dvh3);
+  $def("_dvh4", "test_defaultViewHash_has_nothing_to_name", ["expect","defaultViewHash"], _dvh4);
+  $def("_reh1", "resolveExportHash", [], _reh1);
+  $def("_reh2", "test_resolveExportHash_inherits_the_notebooks_own_hash", ["expect","resolveExportHash"], _reh2);
+  $def("_reh3", "test_resolveExportHash_prefers_the_live_location", ["expect","resolveExportHash"], _reh3);
+  $def("_reh4", "test_resolveExportHash_defaults_only_without_config", ["expect","resolveExportHash"], _reh4);
+  $def("_reh5", "test_resolveExportHash_drops_the_pairing_token", ["expect","resolveExportHash"], _reh5);
+  $def("_etit1", "exportTitle", [], _etit1);
+  $def("_etit2", "test_exportTitle_prefers_the_pages_title", ["expect","exportTitle"], _etit2);
+  $def("_fstem1", "fileStem", [], _fstem1);
+  $def("_fstem2", "test_fileStem", ["expect","fileStem"], _fstem2);
+  $def("_rh1", "resolveHeadless", [], _rh1);
+  $def("_rh2", "test_resolveHeadless_explicit_false_survives", ["expect","resolveHeadless"], _rh2);
+  $def("_rh3", "test_resolveHeadless_absent_falls_back_to_bootconf", ["expect","resolveHeadless"], _rh3);
+  $def("_rh4", "test_resolveHeadless_explicit_true_wins", ["expect","resolveHeadless"], _rh4);
+  $def("_rp1", "resolvePrerender", [], _rp1);
+  $def("_rp2", "bootconfPrerenderLine", [], _rp2);
+  $def("_rp3", "test_prerender_opt_out_survives_a_round_trip", ["expect","resolvePrerender","bootconfPrerenderLine"], _rp3);
+  $def("_rp4", "test_resolvePrerender_defaults_on", ["expect","resolvePrerender"], _rp4);
+  $def("_amain1", "parseAdditionalMains", [], _amain1);
+  $def("_amain2", "test_parseAdditionalMains_splits_on_commas_and_spaces", ["expect","parseAdditionalMains"], _amain2);
+  $def("_amain3", "test_parseAdditionalMains_empty_contributes_nothing", ["expect","parseAdditionalMains"], _amain3);
+  $def("_amain4", "test_parseAdditionalMains_keeps_urls_intact", ["expect","parseAdditionalMains"], _amain4);
+  $def("_amurl2", "test_additionalMainUrl_expands_a_slug", ["expect","additionalMainUrl"], _amurl2);
+  $def("_amurl3", "test_additionalMainUrl_passes_a_url_through", ["expect","additionalMainUrl"], _amurl3);
+  $def("_amurl4", "test_additionalMainUrl_carries_the_hosts_pin", ["expect","additionalMainUrl"], _amurl4);
   $def("_e3trpin", "test_resolutionsPin_reads_the_pages_own_loaders", ["expect","resolutionsPin"], _e3trpin);  
   $def("_43zr7", "getSourceModule", ["notebook_name","main","_runtime"], _43zr7);  
   $def("_tpv4tl", "createShowable", ["variable","view"], _tpv4tl);  
@@ -49122,7 +49199,7 @@ export default function define(runtime, observer) {
   $def("_e3tnks", "test_nkShape_reads_import_cells", ["expect","nkShape"], _e3tnks);  
   $def("_9cxfm9", "isImportBridged", ["isNkImportCell"], _9cxfm9);  
   $def("_1omyant", "findImportedName3", [], _1omyant);  
-  $def("_x9dxs8", "moduleNames", ["task","moduleMap","task_runtime","nkImportedModuleNames","stubModuleSlugs","additionalMainUrl","resolutionsPin"], _x9dxs8);  
+  $def("_x9dxs8", "moduleNames", ["task","moduleMap","task_runtime","nkImportedModuleNames","stubModuleSlugs","additionalMainUrl","resolutionsPin"], _x9dxs8);
   $def("_2o6tia", null, ["resolve_modules"], _2o6tia);  
   $def("_dx8tp1", null, ["summary"], _dx8tp1);  
   $def("_ti9fu1", "excluded_module_names", [], _ti9fu1);  
@@ -49130,9 +49207,8 @@ export default function define(runtime, observer) {
   $def("_16u7vne", "included_modules", ["moduleNames","excluded_module_names"], _16u7vne);  
   $def("_kxkh98", "module_specs", ["task","included_modules","TRACE_MODULE","task_runtime","isModuleVar","isDynamicVar","getFileAttachments","main","generate_module_source","moduleNames"], _kxkh98);  
   $def("_1r3eg9r", "findImports", [], _1r3eg9r);  
-  $def("_15bukmh", "getFileAttachments", [], _15bukmh);  
   $def("_1omzjc4", "streamingModuleOrder", [], _1omzjc4);  
-  $def("_111n4kn", "book", ["task","inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","module_specs","lopemodule","streamingModuleOrder","lopebook"], _111n4kn);  
+  $def("_111n4kn", "book", ["task","inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","module_specs","lopemodule","streamingModuleOrder","lopebook","bootconfPrerenderLine"], _111n4kn);  
   $def("_tztkf6", null, ["Inputs","module_specs"], _tztkf6);  
   $def("_1razd4c", null, ["md"], _1razd4c);  
   $def("_avn3ei", "report", ["DOMParser","book"], _avn3ei);  
@@ -49141,27 +49217,27 @@ export default function define(runtime, observer) {
   $def("_1h8zj4h", null, ["md"], _1h8zj4h);  
   $def("_1xx9ynh", "exportModuleJS", ["_runtime","buildModuleNames","isModuleVar","isDynamicVar","getFileAttachments","generate_module_source"], _1xx9ynh);  
   $def("_udwrns", "generate_module_source", ["generate_definitions","generate_define","nkCellStates","nkImportOwners","orderForEmission"], _udwrns);  
-  $def("_e3ord", "orderForEmission", [], _e3ord);  
-  $def("_e3tord", "test_orderForEmission", ["expect","orderForEmission"], _e3tord);  
+  $def("_e3ord", "orderForEmission", [], _e3ord);
+  $def("_e3tord", "test_orderForEmission", ["expect","orderForEmission"], _e3tord);
   $def("_19ft5zb", "generate_definitions", ["variableToDefinition","nkExtras"], _19ft5zb);  
   $def("_u3aown", "generate_define", ["variableToDefine","nkExtras","displayStateOf","nkHelper"], _u3aown);  
   $def("_e4nkx", "nkExtras", ["displayStateOf"], _e4nkx);  
   $def("_e4nkh", "nkHelper", [], _e4nkh);  
   $def("_1hslsmt", "isLiveImport", [], _1hslsmt);  
-  $def("_4i5mmq", "variableToDefinition", ["isModuleVar","isImportBridged","isLiveImport","isNkImportCell","isDynamicVar","pid","restoreCanonicalImports","restoreKitImportSpecifiers","deshadowImportShim","displayStateOf"], _4i5mmq);  
-  $def("_e3kis", "restoreKitImportSpecifiers", ["acorn","normalize"], _e3kis);  
-  $def("_79c94t", "restoreCanonicalImports", ["acorn"], _79c94t);  
-  $def("_e3dsh", "deshadowImportShim", ["acorn"], _e3dsh);  
-  $def("_e3tdsh", "test_deshadowImportShim", ["expect","deshadowImportShim"], _e3tdsh);  
-  $def("_e3lspec", "loaderSpecifier", ["acorn"], _e3lspec);  
-  $def("_e3rpin", "resolutionsPin", ["loaderSpecifier"], _e3rpin);  
-  $def("_e3msn", "moduleSlugOf", ["loaderSpecifier","normalize"], _e3msn);  
-  $def("_e3tmsn", "test_moduleSlugOf", ["expect","moduleSlugOf"], _e3tmsn);  
+  $def("_4i5mmq", "variableToDefinition", ["isModuleVar","isImportBridged","isLiveImport","isNkImportCell","isDynamicVar","pid","restoreCanonicalImports","restoreKitImportSpecifiers","deshadowImportShim","displayStateOf"], _4i5mmq);
+  $def("_e3kis", "restoreKitImportSpecifiers", ["acorn","normalize"], _e3kis);
+  $def("_79c94t", "restoreCanonicalImports", ["acorn"], _79c94t);
+  $def("_e3dsh", "deshadowImportShim", ["acorn"], _e3dsh);
+  $def("_e3tdsh", "test_deshadowImportShim", ["expect","deshadowImportShim"], _e3tdsh);
+  $def("_e3lspec", "loaderSpecifier", ["acorn"], _e3lspec);
+  $def("_e3rpin", "resolutionsPin", ["loaderSpecifier"], _e3rpin);
+  $def("_e3msn", "moduleSlugOf", ["loaderSpecifier","normalize"], _e3msn);
+  $def("_e3tmsn", "test_moduleSlugOf", ["expect","moduleSlugOf"], _e3tmsn);
   $def("_1g13ozv", "variableToDefine", ["isLiveImport","isDynamicVar","isModuleVar","isImportBridged","findImportedName3","pid","displayStateOf","moduleSlugOf"], _1g13ozv);  
-  $def("_e3tvtd", "test_variableToDefine_never_imports_a_name_from_its_own_module", ["expect","variableToDefine"], _e3tvtd);  
-  $def("_e3tvtd2", "test_variableToDefine_emits_nothing_rather_than_a_self_import", ["expect","variableToDefine"], _e3tvtd2);  
-  $def("_e3tvtd3", "test_variableToDefine_never_names_an_unnameable_module", ["expect","variableToDefine"], _e3tvtd3);  
-  $def("_e3tvtd4", "test_variableToDefine_takes_an_unnamed_source_over_none", ["expect","variableToDefine"], _e3tvtd4);  
+  $def("_e3tvtd", "test_variableToDefine_never_imports_a_name_from_its_own_module", ["expect","variableToDefine"], _e3tvtd);
+  $def("_e3tvtd2", "test_variableToDefine_emits_nothing_rather_than_a_self_import", ["expect","variableToDefine"], _e3tvtd2);
+  $def("_e3tvtd3", "test_variableToDefine_never_names_an_unnameable_module", ["expect","variableToDefine"], _e3tvtd3);
+  $def("_e3tvtd4", "test_variableToDefine_takes_an_unnamed_source_over_none", ["expect","variableToDefine"], _e3tvtd4);
   $def("_8rymrb", null, ["md"], _8rymrb);  
   $def("_g33g3u", "es_module_shims", [], _g33g3u);  
   $def("_1na8qih", "inspector_gz", [], _1na8qih);  
@@ -49187,7 +49263,8 @@ export default function define(runtime, observer) {
   $def("_b9np5w", null, ["md"], _b9np5w);  
   $def("_fw7q7v", "getCompactISODate", [], _fw7q7v);  
   $def("_7vqfq9", null, ["md"], _7vqfq9);  
-  $def("_8765p8", "diskDataUrl", ["disk_svg"], _8765p8);  
+  $def("_8765p8", "diskDataUrl", ["disk_svg_markup"], _8765p8);
+  $def("_dkurlt", "test_diskDataUrl_needs_no_dom", ["diskDataUrl","disk_svg_markup","lopebook","expect"], _dkurlt);  
   $def("_z4k2or", "viewof task", ["flowQueue"], _z4k2or);  
   $def("_ngmf1x", "task", ["Generators","viewof task"], _ngmf1x);  
   $def("_pfhond", "viewof output", ["Inputs"], _pfhond);  
@@ -49220,10 +49297,11 @@ export default function define(runtime, observer) {
   main.define("thisModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("thisModule", _));  
   main.define("keepalive", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("keepalive", _));  
   main.define("_runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", "_runtime", _));  
+  main.define("getFileAttachments", ["module @tomlarkworthy/fileattachments", "@variable"], (_, v) => v.import("fileAttachmentEntries", "getFileAttachments", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("id", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("id", _));  
   main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
-  main.define("isOnObservableCom", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("isOnObservableCom", _));  
+  main.define("isOnObservableCom", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("isOnObservableCom", _));
   main.define("expect", ["module @tomlarkworthy/jest-expect-standalone", "@variable"], (_, v) => v.import("expect", _));  
   main.define("themes", ["module @tomlarkworthy/themes", "@variable"], (_, v) => v.import("themes", _));  
   main.define("extra_css", ["module @tomlarkworthy/themes", "@variable"], (_, v) => v.import("extra_css", _));  
@@ -49235,11 +49313,11 @@ export default function define(runtime, observer) {
   main.define("displayStateOf", ["module @tomlarkworthy/js-toolchain", "@variable"], (_, v) => v.import("displayStateOf", _));  
   $def("_8yaom", "test_lopebook_agent_orientation", ["lopebook","expect"], _8yaom);  
   $def("_1k1sglz", "agent_orientation", [], _1k1sglz);  
-  $def("_m5xgn5", "test_streaming_order_smallest_first", ["expect","streamingModuleOrder"], _m5xgn5);  
-  $def("_e3t00", null, ["md"], _e3t00);  
-  $def("_e3t01", "exporterRoundTrip", ["acorn","isModuleVar","isDynamicVar"], _e3t01);  
-  $def("_e3t02", "test_exportModuleJS_round_trip", ["exporterRoundTrip","Runtime","Generators","exportModuleJS","expect"], _e3t02);  
-  $def("_e3t03", "test_exportModuleJS_lists_file_attachments", ["Runtime","exportModuleJS","expect"], _e3t03);  
+  $def("_m5xgn5", "test_streaming_order_smallest_first", ["expect","streamingModuleOrder"], _m5xgn5);
+  $def("_e3t00", null, ["md"], _e3t00);
+  $def("_e3t01", "exporterRoundTrip", ["acorn","isModuleVar","isDynamicVar"], _e3t01);
+  $def("_e3t02", "test_exportModuleJS_round_trip", ["exporterRoundTrip","Runtime","Generators","exportModuleJS","expect"], _e3t02);
+  $def("_e3t03", "test_exportModuleJS_lists_file_attachments", ["Runtime","exportModuleJS","expect"], _e3t03);
   $def("_e3t04", "test_exportModuleJS_every_page_module_loads", ["exporterRoundTrip","_runtime","buildModuleNames","exportModuleJS","acorn","isModuleVar","isImportBridged","isLiveImport","restoreCanonicalImports","deshadowImportShim","nkCellStates","nkImportOwners","displayStateOf","notebook_name","main","expect"], _e3t04);
   return main;
 }</script><!--/-->
