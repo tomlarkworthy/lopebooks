@@ -20795,8 +20795,10 @@ const _ss36_0 = async function _ss_lintEngine(ss_engineServices,ss_checkerModule
   };
   // an error of the lint page's cells or a checker instance member fails the session; its requests then run here
   const errorsTo = (h) => { const why = (e) => String(e?.message ?? e); const off = ss_engineServices.onMemberError((n, cell, e) => { if (n === CK) h(`${cell}: ${why(e)}`); }); return { rejected: (e) => h(why(e)), off }; };
-  // a start refused while the lint page is checked again: the error carries that settle (the lint client starts again after it)
-  const refused = (lp, e) => { const settled = latest().settling.get(lp); return settled ? Object.assign(new Error(String(e?.message ?? e)), { settled }) : e; };
+  // a start refused while the lint page is checked again: the error carries that settle (the lint client starts again
+  // after it). The settle waits in settling until a start takes it: the error a start reads is the runtime's copy
+  // (module.value reads through a cell of its own), and it may come after the settle ended
+  const refused = (lp, e) => { const S = latest().settling, settled = S.get(lp); S.delete(lp); return settled ? Object.assign(new Error(String(e?.message ?? e)), { settled }) : e; };
   const start = async () => {
     let f = () => {}, h = () => {};
     const lp = await ss_module.value(`module ${LP}`), E = errorsTo((why) => h(why));
@@ -20868,7 +20870,8 @@ const watchOn = (watched, watchAdd: Action<[${T}]>) => on(watched.${name}, watch
     m.variable({ pending: () => g("pending"), fulfilled: () => g("ok"), rejected: () => g("failed") }).define(null, ["lintOnEngine"], (x) => x);
     // delete each variable on its own: one delete throws (Generators builtin) and would leave the instance alive
     const close = () => { g = () => {}; stop(); ss_engineServices.sessions.delete(mname); for (const r of ss_pageVars.of(m)) try { r.variable.delete(); } catch {} };
-    try { await m.value("lintOnEngine"); await m.value("showLint"); } catch (x) { close(); throw refused(lp, x); }
+    // never refused: its handles name this module (the callers), which is never deferred; refused would take lane 0's settle
+    try { await m.value("lintOnEngine"); await m.value("showLint"); } catch (x) { close(); throw x; }
     const ask = await m.value("askLint"), store = await m.value("storeLint");
     return { ask, store, onAnswer: (h) => { f = h; }, onInstance: (h) => { g = h; }, onError: (h) => { e = h; }, close };
   };
@@ -21319,7 +21322,8 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     if (n !== ss_moduleName(ss_checkerModule) || !ss_engineSessions.deferred.size) return;
     const { late, refuse } = soundscript.lateInstantiate(ss_engineSessions.deferred, { key: ss_outside.recordNamed(n)?.key ?? null, nameOf: ss_moduleName, callers,
       live: (m) => ss_outside.moduleNamed(ss_moduleName(m)) === m, onPage: (m) => ss_outside.instantiatesOnPage(m, ss_checkerModule) });
-    // settling: a refused module's settle and the define of its instantiating cells again (a lint lane's start waits on it)
+    // settled: the refused module's settle and the define of its instantiating cells again. It stays in settling until
+    // a lint lane's start takes it, so the start waits on it however late the refusal reaches the start
     let settled = null;
     for (const m of late) {
       count(ss_checkerModule, "readers", "late");
@@ -21328,7 +21332,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
       p.catch((e) => console.error(e));
       if (m === refuse) settled = p;
     }
-    if (settled) { const S = ss_engineSessions.latest.settling; S.set(refuse, settled); settled.finally(() => { if (S.get(refuse) === settled) S.delete(refuse); }).catch(() => {}); }
+    if (settled) ss_engineSessions.latest.settling.set(refuse, settled);
     if (refuse) throw new Error(`${ss_outside.instantiatingVars(refuse, ss_checkerModule)[0]?._name ?? "a cell"} is being checked again: ${n}'s record changed`);
   };
   const recordHere = () => {
@@ -22176,6 +22180,36 @@ const _ss67_0 = async function _test_ss_engine_recheck(ss_tests_on,ss_scratch,so
     return "a module that instantiates m is compiled again when m's record changes: a JavaScript cell of m vouched for outside apply (the lifecycle), and an edit of m through apply in its own step";
   } finally { K.dispose(); }
 };
+const _ssrefusal_0 = async function _test_ss_refusal_settle_outlives_it(ss_tests_on,ss_scratch,ss_runtimeModule,ss_engineSessions) {
+  ss_tests_on;
+  // An instantiate of the checker from a module compiled against an older record is refused, and the module is
+  // settled again. A lint lane's start takes that settle from settling and waits on it, also when the refusal reaches
+  // the start after the settle ended. That order is forced here: settling is read only after the settle.
+  const K = ss_scratch({ bound: true }), CK = "@tomlarkworthy/soundscript-checker", NAME = "@tomlarkworthy/soundscript-test-refusal";
+  try {
+    const F = K.name(await K.mod([], (m) => m.import("workerEngine", ss_runtimeModule)), NAME);
+    await K.apply(F, "const asks = (): StateCell<LintAsk | null> => state<LintAsk | null>(null);");
+    await K.apply(F, "const stored = (): StateCell<string> => state<string>(\"\");");
+    await K.apply(F, `const inst = (workerEngine, asks: Variable<LintAsk | null>, stored: Variable<string>) => workerEngine.instantiate(${JSON.stringify(CK)}, { lintAsk: asks, lintStored: stored });`);
+    // an observed inst counts as computed on the page; the first instantiate may itself be refused and settled
+    let last = null, wake = () => {};
+    F.variable({ fulfilled: () => { last = "ok"; wake(); }, rejected: (e) => { last = e; wake(); } }).define(null, ["inst"], (x) => x);
+    K.at = "the first instantiate";
+    await K.hang(new Promise((r) => { wake = () => last === "ok" && r(); wake(); }));
+    // compiled against an older record: the instantiate, in the same step, is refused and the module is settled
+    ss_engineSessions.deferred.set(F, "an older record");
+    let refusal = null;
+    try { ss_engineSessions.latest.instantiating(CK, [NAME]); } catch (e) { refusal = e; }
+    if (!/is being checked again/.test(refusal?.message ?? "")) throw new Error(`not refused: ${refusal?.message ?? "no error"}`);
+    const S = ss_engineSessions.latest.settling, settled = S.get(F);
+    if (typeof settled?.then !== "function") throw new Error("the refusal left no settle in settling");
+    K.at = "the settle after the refusal";
+    await K.hang(settled);
+    if (S.get(F) !== settled) throw new Error(`after the settle ended, settling does not hold it: ${refusal.message}`);
+    S.delete(F);
+    return `a refused instantiate (${refusal.message}): settling holds the settle of its module after the settle ended`;
+  } finally { K.dispose(); }
+};
 const _ss68_0 = async function _test_ss_typed_import_saved(ss_tests_on,ss_scratch,getFileAttachmentsMap,FileAttachment,exporterRoundTrip,ss_language,ss_runtimeModule,exportModuleJS,runtime,soundscript) {
   ss_tests_on;
   const K = ss_scratch({ bound: true }), { mod, value, cellOf, verdict } = K;
@@ -22374,6 +22408,7 @@ export default function define(runtime, observer) {
   $def("_ss65_0", "test_ss_typed_import", ["ss_tests_on","ss_scratch","ss_language"], _ss65_0);
   $def("_ss66_0", "test_ss_typed_import_plain", ["ss_tests_on","ss_scratch","soundscript","ss_moduleName","ss_language"], _ss66_0);
   $def("_ss67_0", "test_ss_engine_recheck", ["ss_tests_on","ss_scratch","soundscript","ss_runtimeModule","ss_language"], _ss67_0);
+  $def("_ssrefusal_0", "test_ss_refusal_settle_outlives_it", ["ss_tests_on","ss_scratch","ss_runtimeModule","ss_engineSessions"], _ssrefusal_0);
   $def("_ss68_0", "test_ss_typed_import_saved", ["ss_tests_on","ss_scratch","getFileAttachmentsMap","FileAttachment","exporterRoundTrip","ss_language","ss_runtimeModule","exportModuleJS","runtime","soundscript"], _ss68_0);
   $def("_ss69_0", "test_ss_typed_import_cycle", ["ss_tests_on","ss_scratch","ss_moduleName"], _ss69_0);
   $def("_ss70_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","ss_scratch","runtime","soundscript","onCodeChange"], _ss70_0);
