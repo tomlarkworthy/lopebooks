@@ -63424,7 +63424,7 @@ const _2wa5j = function _meta_registry() {return ({
   // the merge (as on a page where meta_watch is not computed)
   test: { faults: new Set(), hooks: new Map(), unwatched: new WeakSet() }
 });};
-const _rexviw = function _install(meta_registry,$0,ss_language,ss_outside,ss_moduleCells,ss_moduleName,ss_context,renameSources,runtime,ss_isSs,soundscript,installSteps,removedKeys,ss_deleted,textsDiffer,adoptModule,ss_sweep,modulesToRun,invalidation) {
+const _19wv4nx = function _install(meta_registry,$0,ss_language,ss_outside,ss_moduleCells,ss_moduleName,ss_context,renameSources,runtime,ss_isSs,soundscript,installSteps,removedKeys,ss_deleted,textsDiffer,runGate,adoptModule,ss_sweep,modulesToRun,invalidation) {
   // the one writer of a managed module's variables. Each module has its own chain, so one module's install that does
   // not finish holds back only that module. A run reads the newest program when it starts, so a run queued before a
   // commit does the newer work, and a later run finds the Runtime already at it (it diffs the Runtime's definitions)
@@ -63583,30 +63583,48 @@ const _rexviw = function _install(meta_registry,$0,ss_language,ss_outside,ss_mod
       return false;
     });
   };
-  const runOne = async (name) => {
-    const m = R.latest.find((x) => x.name === name);
-    if (!m || (R.installed.get(name) ?? 0) >= m.revision) return;
-    // an outside write the lifecycle has not reported yet (it reports after a Runtime compute; this run starts at the
-    // commit): the Runtime differs from what the last install left. It is adopted first, and the adoption's commit
-    // starts the install; installed now, this run would define again what the write deleted (2026-12-04: a raw
-    // delete of twice made while n = 5 was pending was undone by the install of n = 5)
-    const mod0 = R.modules.get(name), base = R.base.get(name);
-    // named since: the merge would adopt it under its new name, and meta and the core would both write it (review 7)
-    if (mod0 && ss_moduleName(mod0) !== name) { R.release?.(name, "was given a name"); return; }
+  // a run on the module's chain (RunKind): runGate says whether it goes on
+  const run = async (kind, name, force = false) => {
+    const m = R.latest.find((x) => x.name === name), mod0 = R.modules.get(name);
+    const gate = runGate(kind, {
+      revision: m?.revision ?? null,
+      installedAt: R.installed.get(name) ?? 0,
+      held: !!mod0,
+      namedAway: !!mod0 && ss_moduleName(mod0) !== name,
+      recordsMoved: kind === "recheck" && !!mod0 && recs(mod0) !== R.recsAtInstall.get(name),
+      staged: R.staged.has(name)
+    }, force);
+    if (gate === "release") return R.release?.(name, "was given a name");
+    if (gate === "skipRecheck") R.recheckSkips++;
+    if (gate !== "go") return;
+    // an outside write not reported yet (the lifecycle reports after a Runtime compute; a run starts at the commit):
+    // the Runtime differs from what the last install left. It is merged first, and that commit's install compiles it;
+    // installed now, the run would define again what the write deleted (2026-12-04: a raw delete of twice made while
+    // n = 5 was pending was undone by the install of n = 5)
+    const base = R.base.get(name);
     if (mod0 && base && R.mergeOutsideWrite && textsDiffer(textsOf(mod0), base)) {
       const before = R.adopted;
       R.mergeOutsideWrite(mod0);
       if (R.adopted !== before) return;
     }
     let left = null;
-    try { left = await installOne(m); if (left === GONE) return; R.installed.set(name, m.revision); R.installs++; R.installsOf.set(name, (R.installsOf.get(name) ?? 0) + 1); notifyWaiters(name, m, null); }
-    catch (e) {
-      R.installed.set(name, m.revision);
-      if (!R.failed.has(name)) R.failed.set(name, new Map());
-      R.failed.get(name).set(m.revision, e);
-      notifyWaiters(name, m, e);
-      // the Runtime was put back: program takes what it holds again, so the two agree (a later install of this
-      // revision would otherwise write the failed text again)
+    try {
+      left = await installOne(m, kind === "recheck" && force);
+      // disposed or given a name while it ran: an install stops here; a recheck still sweeps and moves the base
+      if (left === GONE) { if (kind === "install") return; left = null; }
+      else if (kind === "recheck") R.rechecks++;
+      else { R.installed.set(name, m.revision); R.installs++; R.installsOf.set(name, (R.installsOf.get(name) ?? 0) + 1); notifyWaiters(name, m, null); }
+    } catch (e) {
+      left = null;
+      if (kind === "recheck") console.error(e);
+      else {
+        R.installed.set(name, m.revision);
+        if (!R.failed.has(name)) R.failed.set(name, new Map());
+        R.failed.get(name).set(m.revision, e);
+        notifyWaiters(name, m, e);
+      }
+      // the Runtime was put back, with any write made during the install in it: program takes what it holds again,
+      // so the two agree (a later install would write the failed text again, or delete that write; review, 2026-12-05)
       const mod = R.modules.get(name);
       if (mod) adoptModule(name, ss_moduleCells(mod).map((c) => ({ key: c.key, text: c.text })));
     }
@@ -63632,37 +63650,9 @@ const _rexviw = function _install(meta_registry,$0,ss_language,ss_outside,ss_mod
     if (force) forced.add(name);
     if (pending.has(name)) return R.chains.get(name);
     pending.add(name);
-    const next = (R.chains.get(name) ?? Promise.resolve()).then(async () => {
+    const next = (R.chains.get(name) ?? Promise.resolve()).then(() => {
       pending.delete(name);
-      const force = forced.delete(name);
-      const m = R.latest.find((x) => x.name === name);
-      if (!m || (R.installed.get(name) ?? 0) < m.revision) return;
-      const mod0 = R.modules.get(name);
-      if (!mod0 || (!force && recs(mod0) === R.recsAtInstall.get(name))) { R.recheckSkips++; return; }
-      // an edit or a merged write waits for its commit: that commit's install compiles the module against the imports
-      // as they are then. Installed now, this recheck would define the old program for one turn (review, 2026-12-05)
-      if (R.staged.has(name)) { R.recheckSkips++; return; }
-      // an outside write not yet in program (its edit waits for the commit): merged, and that commit's install compiles
-      // the module. Installed now, this recheck would define the old program again (review, 2026-12-05)
-      const base = R.base.get(name);
-      if (base && R.mergeOutsideWrite && textsDiffer(textsOf(mod0), base)) {
-        const before = R.adopted;
-        R.mergeOutsideWrite(mod0);
-        if (R.adopted !== before) return;
-      }
-      let left = null;
-      try { left = await installOne(m, force); if (left === GONE) left = null; else R.rechecks++; }
-      catch (e) {
-        console.error(e);
-        left = null;
-        // as runOne: the Runtime was put back, and a write made during this install is in it; program takes it, or the
-        // next install deletes that write (review, 2026-12-05)
-        const mod = R.modules.get(name);
-        if (mod) adoptModule(name, ss_moduleCells(mod).map((c) => ({ key: c.key, text: c.text })));
-      }
-      ss_sweep();
-      soundscript.listenerOrderChanged();
-      rebase(name, left);
+      return run("recheck", name, forced.delete(name));
     });
     R.chains.set(name, next);
     return next;
@@ -63673,7 +63663,7 @@ const _rexviw = function _install(meta_registry,$0,ss_language,ss_outside,ss_mod
     for (const m of modulesToRun(program, R.installed, R.queued)) {
       R.queued.set(m.name, m.revision);
       R.runsOf.set(m.name, (R.runsOf.get(m.name) ?? 0) + 1);
-      R.chains.set(m.name, (R.chains.get(m.name) ?? Promise.resolve()).then(() => runOne(m.name)));
+      R.chains.set(m.name, (R.chains.get(m.name) ?? Promise.resolve()).then(() => run("install", m.name)));
     }
   };
   const onCommit = () => schedule($0.value ?? []);
@@ -63682,7 +63672,7 @@ const _rexviw = function _install(meta_registry,$0,ss_language,ss_outside,ss_mod
   schedule(R.latest);
   return "installs run on each commit of program";
 };
-const _l4gc56 = function _meta_layer(meta_registry,ss_moduleName,ss_language,ss_instances,$0,ss_moduleCells,adoptModule,removeModule,graphCaughtUp,insertCell,renameCell,editCell,removeCell,ss_outside,ss_isSs,outsideEdits,invalidation) {
+const _6asypa = function _meta_layer(meta_registry,ss_moduleName,ss_language,ss_instances,$0,ss_moduleCells,adoptModule,removeModule,graphCaughtUp,insertCell,renameCell,editCell,removeCell,ss_isSs,ss_outside,changeNeedsRecheck,mergePlan,invalidation) {
   // The meta layer's calls. Two kinds of argument: a Runtime module (apply's variables, deleteCell, mergeOutsideWrite,
   // whenSettled, owns, manages, recheck) or a module name, the key of program (revisionOf, whenInstalled).
   //   apply(source, variables, cell) -> Promise<string | undefined>   check, store, install; the text it stored
@@ -63728,7 +63718,7 @@ const _l4gc56 = function _meta_layer(meta_registry,ss_moduleName,ss_language,ss_
     if (cells.length) { R.adopted++; R.staged.add(name); adoptModule(name, cells); return true; }
     return false;
   };
-  // meta stops holding a module: its state goes, an edit still waiting for its install is told why (runOne finds no
+  // meta stops holding a module: its state goes, an edit still waiting for its install is told why (run finds no
   // entry and tells nobody), and its entry leaves program (kept, it stayed for the page's life). For a disposed module,
   // and for one given a name (it is then the core's: route.of answers null for it)
   const release = (name, why) => {
@@ -63812,47 +63802,29 @@ const _l4gc56 = function _meta_layer(meta_registry,ss_moduleName,ss_language,ss_
     // Runtime equal to program, which is not a write. A module seen for the first time is adopted whole.
     mergeOutsideWrite: (module, change = null) => {
       const name = ss_moduleName(module);
-      // what the core's lifecycle checks a module again for (outsideNamed): a cell in another language added, deleted
-      // or renamed, or an import made, redefined or removed. The texts are the same; what they check against is not.
-      // A JavaScript cell redefined under its name is not one (a recheck for every change looped on install's writes)
-      if (change && R.modules.get(name) === module) {
-        const { variable, previous } = change;
-        const importChanged = ss_outside.isImport(variable) || ss_outside.isImport(previous);
-        // an unnamed variable (module.value's observer, made and deleted around every read) is read by no cell
-        const named = typeof variable?._name === "string" || typeof previous?._name === "string";
-        if (named && !ss_isSs(variable) && !ss_isSs(previous) && (variable?._name !== previous?._name || importChanged)) R.recheck?.(name);
-      }
-      const prog = ($0.value ?? R.latest).find((x) => x.name === name);
+      // a change outside the texts: changeNeedsRecheck
+      const fact = (v) => (v ? { name: typeof v._name === "string" ? v._name : null, ss: !!ss_isSs(v), isImport: !!ss_outside.isImport(v) } : null);
+      if (change && R.modules.get(name) === module && changeNeedsRecheck(fact(change.variable), fact(change.previous))) R.recheck?.(name);
       const cells = cellsOf(module);
-      // a module whose variables are all gone (a test's dispose): let go of it, adopt nothing
-      // and of program: a disposed module kept its entry there for the rest of the page's life
-      if (![...module._scope.values()].some((v) => v._type === 1)) {
-        if (R.modules.get(name) !== module) return;
-        release(name, "was disposed");
-        return;
-      }
-      if (prog && JSON.stringify(prog.cells.map((c) => ({ key: c.key, text: c.text }))) === JSON.stringify(cells)) return;
-      if (!prog) {
-        if (!cells.length || !manages(module)) return;
-        R.modules.set(name, module);
-        R.adopted++;
-        R.staged.add(name);
-        adoptModule(name, cells);
-        return;
-      }
-      // no install has finished yet: the Runtime may lack cells program holds, so there is nothing to diff against
-      if (!R.base.has(name) && (R.installed.get(name) ?? 0) < prog.revision) { R.deferred.add(module); return; }
-      // the diff and its rules: outsideEdits
-      const prev = R.base.get(name) ?? new Map(prog.cells.map((c) => [c.key, c.text])), fly = R.installing.get(name) ?? null;
-      const now = new Map(cells.map((c) => [c.key, c.text]));
-      const inProg = new Map(prog.cells.map((c) => [c.key, c.text]));
-      const edits = outsideEdits(now, prev, fly, inProg);
-      for (const e of edits) if (e.text === null) removeCell(name, e.key); else editCell(name, e.key, e.text);
-      if (!edits.length) return;
+      const plan = mergePlan({
+        alive: [...module._scope.values()].some((v) => v._type === 1),
+        held: R.modules.get(name) === module,
+        manages: manages(module),
+        cells,
+        prog: ($0.value ?? R.latest).find((x) => x.name === name) ?? null,
+        installedAt: R.installed.get(name) ?? 0,
+        base: R.base.get(name) ?? null,
+        inFlight: R.installing.get(name) ?? null
+      });
+      if (plan.kind === "release") return release(name, "was disposed");
+      if (plan.kind === "defer") { R.deferred.add(module); return; }
+      if (plan.kind === "adopt") { R.modules.set(name, module); R.adopted++; R.staged.add(name); adoptModule(name, plan.cells); return; }
+      if (plan.kind !== "edits") return;
+      for (const e of plan.edits) if (e.text === null) removeCell(name, e.key); else editCell(name, e.key, e.text);
       R.staged.add(name);
       R.modules.set(name, module);
-      R.adopted += edits.length;
-      R.base.set(name, now);
+      R.adopted += plan.edits.length;
+      R.base.set(name, new Map(cells.map((c) => [c.key, c.text])));
     }
   };
   // the core asks for every change of a module (its lifecycle) and every edit: a module meta holds under a name it no
@@ -63949,49 +63921,49 @@ const _9g7xh3 = async function _test_meta_outside_delete(meta_scratch,ss_languag
     return `a raw delete was adopted (${meta_registry.adopted - adopted} adopt); twice: ${t.error}`;
   } finally { E.dispose(); }
 };
-const _grn42ja = function _$ss$type$ModuleName() {return (void /*{lang:"ss"}*//*ss^{"d":"// A module's name: the core's ss_moduleName (\"~…\" for a module runtime.mains does not name). The key of program.\ntype ModuleName = string;"}*/0);};
-const _qvuswnf = function _$ss$type$CellKey() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell's name in its module (its first variable's name, as ss_moduleCells gives it).\ntype CellKey = string;"}*/0);};
-const _3ibbukg = function _$ss$type$CellId() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell's identity across renames: the key it was added under and the program revision it was added in (\"n@3\").\ntype CellId = string;"}*/0);};
-const _9sxj105 = function _$ss$type$ProgramCell() {return (void /*{lang:"ss"}*//*ss^{"d":"type ProgramCell = { readonly id: CellId; readonly key: CellKey; readonly text: string };"}*/0);};
-const _amtwdwe = function _$ss$type$CellSource() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell as the Runtime holds it: no id.\ntype CellSource = { readonly key: CellKey; readonly text: string };"}*/0);};
-const _9x4w80z = function _$ss$type$ProgramModule() {return (void /*{lang:"ss"}*//*ss^{"d":"type ProgramModule = { readonly name: ModuleName; readonly revision: number; readonly cells: readonly ProgramCell[] };"}*/0);};
-const _arvzry5 = function _$ss$type$Program() {return (void /*{lang:"ss"}*//*ss^{"d":"type Program = readonly ProgramModule[];"}*/0);};
-const _y0vs1kh = function _program(ss_state,ss_ref) { const state = ss_state; return ss_ref(this, "program", [], /*{lang:"ss"}*//*ss^{"h":"// Every SoundScript module the meta layer manages: its cells' source in order, and a revision that each edit moves on.\nconst program = ","t":";"}*/()/*ss:: StateCell<Program>*/ => state([])); };
-const _5w9kwl2 = (G, _) => G.input(_);
-const _dgzqp25 = function _newCellId(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"const newCellId = ","t":";"}*/() => (key/*ss:: CellKey*/, revision/*ss:: number*/)/*ss:: CellId*/ => key + "@" + String(revision))(), "newCellId", 1));};
-const _3lq93ov = function _withCell(ss_out,ss_closure,newCellId) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The module's cells with the cell under from replaced by key and text (it keeps its id); with no cell under from, the\n// cell under key replaced, or a new cell added last. Two cells never have one key, as in the Runtime: two edits of one\n// new cell (an outside write reported twice before program committed the first) give one cell\nconst withCell = ","t":";"}*/(newCellId) => (cells/*ss:: readonly ProgramCell[]*/, from/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/, revision/*ss:: number*/)/*ss:: readonly ProgramCell[]*/ =>
+const _a0i9xku = function _$ss$type$ModuleName() {return (void /*{lang:"ss"}*//*ss^{"d":"// A module's name: the core's ss_moduleName (\"~…\" for a module runtime.mains does not name). The key of program.\ntype ModuleName = string;"}*/0);};
+const _hcezpvm = function _$ss$type$CellKey() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell's name in its module (its first variable's name, as ss_moduleCells gives it).\ntype CellKey = string;"}*/0);};
+const _cked0o3 = function _$ss$type$CellId() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell's identity across renames: the key it was added under and the program revision it was added in (\"n@3\").\ntype CellId = string;"}*/0);};
+const _b4y760f = function _$ss$type$ProgramCell() {return (void /*{lang:"ss"}*//*ss^{"d":"type ProgramCell = { readonly id: CellId; readonly key: CellKey; readonly text: string };"}*/0);};
+const _xot5czf = function _$ss$type$CellSource() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell as the Runtime holds it: no id.\ntype CellSource = { readonly key: CellKey; readonly text: string };"}*/0);};
+const _zgzhpft = function _$ss$type$ProgramModule() {return (void /*{lang:"ss"}*//*ss^{"d":"type ProgramModule = { readonly name: ModuleName; readonly revision: number; readonly cells: readonly ProgramCell[] };"}*/0);};
+const _p0euhf5 = function _$ss$type$Program() {return (void /*{lang:"ss"}*//*ss^{"d":"type Program = readonly ProgramModule[];"}*/0);};
+const _kooxh8p = function _program(ss_state,ss_ref) { const state = ss_state; return ss_ref(this, "program", [], /*{lang:"ss"}*//*ss^{"h":"// Every SoundScript module the meta layer manages: its cells' source in order, and a revision that each edit moves on.\nconst program = ","t":";"}*/()/*ss:: StateCell<Program>*/ => state([])); };
+const _yidrdka = (G, _) => G.input(_);
+const _exj6vds = function _newCellId(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"const newCellId = ","t":";"}*/() => (key/*ss:: CellKey*/, revision/*ss:: number*/)/*ss:: CellId*/ => key + "@" + String(revision))(), "newCellId", 1));};
+const _w3nlpdx = function _withCell(ss_out,ss_closure,newCellId) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The module's cells with the cell under from replaced by key and text (it keeps its id); with no cell under from, the\n// cell under key replaced, or a new cell added last. Two cells never have one key, as in the Runtime: two edits of one\n// new cell (an outside write reported twice before program committed the first) give one cell\nconst withCell = ","t":";"}*/(newCellId) => (cells/*ss:: readonly ProgramCell[]*/, from/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/, revision/*ss:: number*/)/*ss:: readonly ProgramCell[]*/ =>
   cells.some(/*ss+*/ss_closure(/*ss-*/(c) => c.key === from/*ss+*/, (ss_i) => ss_i < 0 ? 1 : from)/*ss-*/)
     ? cells.map(/*ss+*/ss_closure(/*ss-*/(c) => (c.key === from ? { id: c.id, key, text } : c)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? from : ss_i === 1 ? key : text)/*ss-*/)
     : cells.some(/*ss+*/ss_closure(/*ss-*/(c) => c.key === key/*ss+*/, (ss_i) => ss_i < 0 ? 1 : key)/*ss-*/)
       ? cells.map(/*ss+*/ss_closure(/*ss-*/(c) => (c.key === key ? { id: c.id, key, text } : c)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? key : text)/*ss-*/)
       : [...cells, { id: newCellId(key, revision), key, text }])(newCellId), "withCell", 1));};
-const _lrq83pj = function _withCellAfter(ss_out,ss_closure,newCellId) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The module's cells with a new cell after the cell after: first when after is \"\", last when no cell has that key; a\n// cell already under key is replaced.\nconst withCellAfter = ","t":";"}*/(newCellId) => (cells/*ss:: readonly ProgramCell[]*/, after/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/, revision/*ss:: number*/)/*ss:: readonly ProgramCell[]*/ => {
+const _xtjthzm = function _withCellAfter(ss_out,ss_closure,newCellId) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The module's cells with a new cell after the cell after: first when after is \"\", last when no cell has that key; a\n// cell already under key is replaced.\nconst withCellAfter = ","t":";"}*/(newCellId) => (cells/*ss:: readonly ProgramCell[]*/, after/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/, revision/*ss:: number*/)/*ss:: readonly ProgramCell[]*/ => {
   if (cells.some(/*ss+*/ss_closure(/*ss-*/(c) => c.key === key/*ss+*/, (ss_i) => ss_i < 0 ? 1 : key)/*ss-*/)) return cells.map(/*ss+*/ss_closure(/*ss-*/(c) => (c.key === key ? { id: c.id, key, text } : c)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? key : text)/*ss-*/);
   const fresh = { id: newCellId(key, revision), key, text };
   if (after === "") return [fresh, ...cells];
   const i = cells.findIndex(/*ss+*/ss_closure(/*ss-*/(c) => c.key === after/*ss+*/, (ss_i) => ss_i < 0 ? 1 : after)/*ss-*/);
   return i < 0 ? [...cells, fresh] : [...cells.slice(0, i + 1), fresh, ...cells.slice(i + 1)];
 })(newCellId), "withCellAfter", 1));};
-const _kr88ymi = function _updateModule(ss_out,ss_closure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The program with one module's cells changed by f and its revision moved on; a module not yet in it is added.\nconst updateModule = ","t":";"}*/() => (p/*ss:: Program*/, name/*ss:: ModuleName*/, f/*ss:: (cells: readonly ProgramCell[], revision: number) => readonly ProgramCell[]*/)/*ss:: Program*/ => {
+const _vrfp3bf = function _updateModule(ss_out,ss_closure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The program with one module's cells changed by f and its revision moved on; a module not yet in it is added.\nconst updateModule = ","t":";"}*/() => (p/*ss:: Program*/, name/*ss:: ModuleName*/, f/*ss:: (cells: readonly ProgramCell[], revision: number) => readonly ProgramCell[]*/)/*ss:: Program*/ => {
   const at = p.find(/*ss+*/ss_closure(/*ss-*/(m) => m.name === name/*ss+*/, (ss_i) => ss_i < 0 ? 1 : name)/*ss-*/);
   if (at === undefined) return [...p, { name, revision: 1, cells: f([], 1) }];
   const next = { name, revision: at.revision + 1, cells: f(at.cells, at.revision + 1) };
   return p.map(/*ss+*/ss_closure(/*ss-*/(m) => (m.name === name ? next : m)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? name : next)/*ss-*/);
 })(), "updateModule", 1));};
-const _qiuygsm = function _editCell(ss_action,ss_out,ss_closure,$0,updateModule,withCell) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The cell key of module name gets text; a new cell goes last.\nconst editCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, withCell) => action((name/*ss:: ModuleName*/, key/*ss:: CellKey*/, text/*ss:: string*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells, revision) => withCell(cells, key, key, text, revision)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? key : text)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? key : ss_i === 1 ? name : text)/*ss-*/)))($0, updateModule, withCell), "editCell", 1); };
-const _eiyebpm = function _renameCell(ss_action,ss_out,ss_closure,$0,updateModule,withCell) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The cell from of module name becomes key with text; it keeps its id, so install keeps its variables.\nconst renameCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, withCell) => action((name/*ss:: ModuleName*/, from/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells, revision) => withCell(cells, from, key, text, revision)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? from : ss_i === 1 ? key : text)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 4 : ss_i === 0 ? from : ss_i === 1 ? key : ss_i === 2 ? name : text)/*ss-*/)))($0, updateModule, withCell), "renameCell", 1); };
-const _e3tqe6s = function _insertCell(ss_action,ss_out,ss_closure,$0,updateModule,withCellAfter) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// A new cell key with text in module name, after the cell after.\nconst insertCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, withCellAfter) => action((name/*ss:: ModuleName*/, after/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells, revision) => withCellAfter(cells, after, key, text, revision)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? after : ss_i === 1 ? key : text)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 4 : ss_i === 0 ? after : ss_i === 1 ? key : ss_i === 2 ? name : text)/*ss-*/)))($0, updateModule, withCellAfter), "insertCell", 1); };
-const _cwa129s = function _removeCell(ss_action,ss_out,ss_closure,$0,updateModule) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The cell key leaves module name.\nconst removeCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule) => action((name/*ss:: ModuleName*/, key/*ss:: CellKey*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells) => cells.filter(/*ss+*/ss_closure(/*ss-*/(c) => c.key !== key/*ss+*/, (ss_i) => ss_i < 0 ? 1 : key)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 1 : key)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? key : name)/*ss-*/)))($0, updateModule), "removeCell", 1); };
-const _owe3w0p = function _removeModule(ss_action,ss_out,ss_closure,$0) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// A module that is gone (its variables all deleted, or given a name) leaves the program.\nconst removeModule = ","t":";"}*/(program/*ss:: State<Program>*/) => action((name/*ss:: ModuleName*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => p.filter(/*ss+*/ss_closure(/*ss-*/(m) => m.name !== name/*ss+*/, (ss_i) => ss_i < 0 ? 1 : name)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 1 : name)/*ss-*/)))($0), "removeModule", 1); };
-const _x36iw17 = function _adoptModule(ss_action,ss_out,ss_closure,$0,updateModule,newCellId) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// A write made outside install, adopted: the module's cells become the ones the Runtime holds. A key it had keeps its id.\nconst adoptModule = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, newCellId) => action((name/*ss:: ModuleName*/, cells/*ss:: readonly CellSource[]*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(had, revision) =>
+const _na5rb64 = function _editCell(ss_action,ss_out,ss_closure,$0,updateModule,withCell) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The cell key of module name gets text; a new cell goes last.\nconst editCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, withCell) => action((name/*ss:: ModuleName*/, key/*ss:: CellKey*/, text/*ss:: string*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells, revision) => withCell(cells, key, key, text, revision)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? key : text)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? key : ss_i === 1 ? name : text)/*ss-*/)))($0, updateModule, withCell), "editCell", 1); };
+const _myyxzu7 = function _renameCell(ss_action,ss_out,ss_closure,$0,updateModule,withCell) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The cell from of module name becomes key with text; it keeps its id, so install keeps its variables.\nconst renameCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, withCell) => action((name/*ss:: ModuleName*/, from/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells, revision) => withCell(cells, from, key, text, revision)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? from : ss_i === 1 ? key : text)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 4 : ss_i === 0 ? from : ss_i === 1 ? key : ss_i === 2 ? name : text)/*ss-*/)))($0, updateModule, withCell), "renameCell", 1); };
+const _1icvtu2 = function _insertCell(ss_action,ss_out,ss_closure,$0,updateModule,withCellAfter) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// A new cell key with text in module name, after the cell after.\nconst insertCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, withCellAfter) => action((name/*ss:: ModuleName*/, after/*ss:: CellKey*/, key/*ss:: CellKey*/, text/*ss:: string*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells, revision) => withCellAfter(cells, after, key, text, revision)/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? after : ss_i === 1 ? key : text)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 4 : ss_i === 0 ? after : ss_i === 1 ? key : ss_i === 2 ? name : text)/*ss-*/)))($0, updateModule, withCellAfter), "insertCell", 1); };
+const _mw009ic = function _removeCell(ss_action,ss_out,ss_closure,$0,updateModule) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The cell key leaves module name.\nconst removeCell = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule) => action((name/*ss:: ModuleName*/, key/*ss:: CellKey*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(cells) => cells.filter(/*ss+*/ss_closure(/*ss-*/(c) => c.key !== key/*ss+*/, (ss_i) => ss_i < 0 ? 1 : key)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 1 : key)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? key : name)/*ss-*/)))($0, updateModule), "removeCell", 1); };
+const _t8cowyw = function _removeModule(ss_action,ss_out,ss_closure,$0) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// A module that is gone (its variables all deleted, or given a name) leaves the program.\nconst removeModule = ","t":";"}*/(program/*ss:: State<Program>*/) => action((name/*ss:: ModuleName*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => p.filter(/*ss+*/ss_closure(/*ss-*/(m) => m.name !== name/*ss+*/, (ss_i) => ss_i < 0 ? 1 : name)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 1 : name)/*ss-*/)))($0), "removeModule", 1); };
+const _7lkd4yj = function _adoptModule(ss_action,ss_out,ss_closure,$0,updateModule,newCellId) { const action = ss_action; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// A write made outside install, adopted: the module's cells become the ones the Runtime holds. A key it had keeps its id.\nconst adoptModule = ","t":";"}*/(program/*ss:: State<Program>*/, updateModule, newCellId) => action((name/*ss:: ModuleName*/, cells/*ss:: readonly CellSource[]*/) => program.update(/*ss+*/ss_closure(/*ss-*/(p) => updateModule(p, name, /*ss+*/ss_closure(/*ss-*/(had, revision) =>
   cells.map(/*ss+*/ss_closure(/*ss-*/(c) => ({ id: had.find(/*ss+*/ss_closure(/*ss-*/(h) => h.key === c.key/*ss+*/, (ss_i) => ss_i < 0 ? 1 : c)/*ss-*/)?.id ?? newCellId(c.key, revision), key: c.key, text: c.text })/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? had : revision)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 1 : cells)/*ss-*/)/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? cells : name)/*ss-*/)))($0, updateModule, newCellId), "adoptModule", 1); };
-const _7q9df1f = function _$ss$type$OutsideEdit() {return (void /*{lang:"ss"}*//*ss^{"d":"// One cell an outside write changed: its new text, or null when the write deleted it.\ntype OutsideEdit = { readonly key: CellKey; readonly text: string | null };"}*/0);};
-const _6mqsz4k = function _textsDiffer(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// true when two maps of a module's cells (key -> text) differ: the Runtime against the sync base.\nconst textsDiffer = ","t":";"}*/() => (a/*ss:: Map<CellKey, string>*/, b/*ss:: Map<CellKey, string>*/)/*ss:: boolean*/ => {
+const _i9528gi = function _$ss$type$OutsideEdit() {return (void /*{lang:"ss"}*//*ss^{"d":"// One cell an outside write changed: its new text, or null when the write deleted it.\ntype OutsideEdit = { readonly key: CellKey; readonly text: string | null };"}*/0);};
+const _rszx02n = function _textsDiffer(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// true when two maps of a module's cells (key -> text) differ: the Runtime against the sync base.\nconst textsDiffer = ","t":";"}*/() => (a/*ss:: Map<CellKey, string>*/, b/*ss:: Map<CellKey, string>*/)/*ss:: boolean*/ => {
   if (a.size !== b.size) return true;
   for (const [key, text] of a) if (b.get(key) !== text) return true;
   return false;
 })(), "textsDiffer", 1));};
-const _rciitdm = function _outsideEdits(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The edits that put an outside write into program. now: the Runtime's cells. base: what the last install left.\n// inFlight: the texts of the install running now, or null. inProgram: program's cells. During an install the Runtime\n// is between base (before its defines) and inFlight (after them), so a text equal to either is the install's, not an\n// edit; a text equal to program's is no change. A key is deleted from outside only if base had it, program has it, and\n// the install in flight keeps it. One base was wrong both ways: base alone reverted a commit made during the install (a\n// reviewer's trace); inFlight alone put the old text back before the defines, and in Chromium each install's report did\n// so (an install loop, 2026-12-04).\nconst outsideEdits = ","t":";"}*/() => (now/*ss:: Map<CellKey, string>*/, base/*ss:: Map<CellKey, string>*/, inFlight/*ss:: Map<CellKey, string> | null*/, inProgram/*ss:: Map<CellKey, string>*/)/*ss:: readonly OutsideEdit[]*/ => {
+const _f6z90j6 = function _outsideEdits(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The edits that put an outside write into program. now: the Runtime's cells. base: what the last install left.\n// inFlight: the texts of the install running now, or null. inProgram: program's cells. During an install the Runtime\n// is between base (before its defines) and inFlight (after them), so a text equal to either is the install's, not an\n// edit; a text equal to program's is no change. A key is deleted from outside only if base had it, program has it, and\n// the install in flight keeps it. One base was wrong both ways: base alone reverted a commit made during the install (a\n// reviewer's trace); inFlight alone put the old text back before the defines, and in Chromium each install's report did\n// so (an install loop, 2026-12-04).\nconst outsideEdits = ","t":";"}*/() => (now/*ss:: Map<CellKey, string>*/, base/*ss:: Map<CellKey, string>*/, inFlight/*ss:: Map<CellKey, string> | null*/, inProgram/*ss:: Map<CellKey, string>*/)/*ss:: readonly OutsideEdit[]*/ => {
   const edits/*ss:: OutsideEdit[]*/ = [];
   for (const [key, text] of now) {
     const flying = inFlight === null ? undefined : inFlight.get(key);
@@ -64000,16 +63972,39 @@ const _rciitdm = function _outsideEdits(ss_out) {return (ss_out.cell(() => (/*{l
   for (const [key] of base) if (!now.has(key) && inProgram.has(key) && (inFlight === null || inFlight.has(key))) edits.push({ key, text: null });
   return edits;
 })(), "outsideEdits", 1));};
-const _d90iznf = function _renameSources(ss_SsSet,ss_out,ss_closure) { const Set = ss_SsSet; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// For each cell of program, the key its variables have in the Runtime: its own key, or the key its id had at the last\n// install when that is a rename. It is one when no cell of program has the old key and the Runtime still holds\n// variables under it (held). The Variables then get the new name, and keep their identity.\nconst renameSources = ","t":";"}*/() => (cells/*ss:: readonly ProgramCell[]*/, keyAtInstall/*ss:: Map<CellId, CellKey>*/, held/*ss:: Set<CellKey>*/)/*ss:: readonly CellKey[]*/ => {
+const _9kfukyz = function _$ss$type$MergeFacts() {return (void /*{lang:"ss"}*//*ss^{"d":"// What a module's report tells the merge (mergeOutsideWrite), from what the Runtime and the registry hold now.\ntype MergeFacts = {\n  readonly alive: boolean; // the module has a variable (false after a test's dispose)\n  readonly held: boolean; // meta holds this module under its name\n  readonly manages: boolean; // meta takes it at its first edit (meta_layer.manages)\n  readonly cells: readonly CellSource[]; // its SoundScript cells now, in order\n  readonly prog: ProgramModule | null; // its entry in program\n  readonly installedAt: number; // the revision install has\n  readonly base: Map<CellKey, string> | null; // the sync base\n  readonly inFlight: Map<CellKey, string> | null; // the texts of the install running now\n};"}*/0);};
+const _6h1odkj = function _$ss$type$MergePlan() {return (void /*{lang:"ss"}*//*ss^{"d":"type MergePlan =\n  | { readonly kind: \"none\" }\n  | { readonly kind: \"release\" }\n  | { readonly kind: \"adopt\"; readonly cells: readonly CellSource[] }\n  | { readonly kind: \"defer\" }\n  | { readonly kind: \"edits\"; readonly edits: readonly OutsideEdit[] };"}*/0);};
+const _0pn9d77 = function _mergePlan(ss_SsMap,ss_out,ss_closure,outsideEdits) { const Map = ss_SsMap; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// What the merge does with a report:\n// - release: every variable of a module meta holds is gone (a test's dispose). It leaves program; kept, its entry stayed\n//   for the page's life.\n// - none: program already has the Runtime's cells, in order.\n// - adopt: a module program has not seen, with SoundScript cells, that meta manages: taken whole.\n// - defer: no install has finished yet, so the Runtime may lack cells program holds and there is nothing to diff\n//   against; the first install's end looks again.\n// - edits: the difference from the sync base (outsideEdits); with no base yet, from program.\nconst mergePlan = ","t":";"}*/(outsideEdits) => (f/*ss:: MergeFacts*/)/*ss:: MergePlan*/ => {
+  if (!f.alive) return f.held ? { kind: "release" } : { kind: "none" };
+  const prog = f.prog;
+  if (prog === null) return f.cells.length > 0 && f.manages ? { kind: "adopt", cells: f.cells } : { kind: "none" };
+  if (prog.cells.length === f.cells.length && prog.cells.every(/*ss+*/ss_closure(/*ss-*/(c, i) => f.cells[i]?.key === c.key && f.cells[i]?.text === c.text/*ss+*/, (ss_i) => ss_i < 0 ? 1 : f)/*ss-*/)) return { kind: "none" };
+  if (f.base === null && f.installedAt < prog.revision) return { kind: "defer" };
+  const now = new Map/*ss:<CellKey, string>*/();
+  for (const c of f.cells) now.set(c.key, c.text);
+  const inProgram = new Map/*ss:<CellKey, string>*/();
+  for (const c of prog.cells) inProgram.set(c.key, c.text);
+  const edits = outsideEdits(now, f.base ?? inProgram, f.inFlight, inProgram);
+  return edits.length > 0 ? { kind: "edits", edits } : { kind: "none" };
+})(outsideEdits), "mergePlan", 1); };
+const _6nrnzyb = function _$ss$type$ChangedVariable() {return (void /*{lang:"ss"}*//*ss^{"d":"// A variable a module's change reports: its name (null: an unnamed variable, as module.value's observer, made and\n// deleted around every read), whether it is a SoundScript cell's and whether it is an import.\ntype ChangedVariable = { readonly name: string | null; readonly ss: boolean; readonly isImport: boolean };"}*/0);};
+const _3f5ah28 = function _changeNeedsRecheck(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// true when a reported change moves what the module's cells check against, with their texts the same (the core's\n// outsideNamed): a cell in another language added, deleted or renamed, or an import made, redefined or removed. A\n// JavaScript cell redefined under its name is not one (a recheck for every change looped on install's writes), and an\n// unnamed variable is read by no cell.\nconst changeNeedsRecheck = ","t":";"}*/() => (variable/*ss:: ChangedVariable | null*/, previous/*ss:: ChangedVariable | null*/)/*ss:: boolean*/ => {
+  const name = variable === null ? null : variable.name;
+  const before = previous === null ? null : previous.name;
+  if (name === null && before === null) return false;
+  if ((variable !== null && variable.ss) || (previous !== null && previous.ss)) return false;
+  return name !== before || (variable !== null && variable.isImport) || (previous !== null && previous.isImport);
+})(), "changeNeedsRecheck", 1));};
+const _jsil1rv = function _renameSources(ss_SsSet,ss_out,ss_closure) { const Set = ss_SsSet; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// For each cell of program, the key its variables have in the Runtime: its own key, or the key its id had at the last\n// install when that is a rename. It is one when no cell of program has the old key and the Runtime still holds\n// variables under it (held). The Variables then get the new name, and keep their identity.\nconst renameSources = ","t":";"}*/() => (cells/*ss:: readonly ProgramCell[]*/, keyAtInstall/*ss:: Map<CellId, CellKey>*/, held/*ss:: Set<CellKey>*/)/*ss:: readonly CellKey[]*/ => {
   const keys = new Set(cells.map((c) => c.key));
   return cells.map(/*ss+*/ss_closure(/*ss-*/(c) => {
     const before = keyAtInstall.get(c.id);
     return before !== undefined && before !== c.key && !keys.has(before) && held.has(before) ? before : c.key;
   }/*ss+*/, (ss_i) => ss_i < 0 ? 3 : ss_i === 0 ? held : ss_i === 1 ? keyAtInstall : keys)/*ss-*/);
 })(), "renameSources", 1); };
-const _qoqwfbp = function _$ss$type$CellState() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell of program as install finds it. held: the Runtime has variables for it (under its key or the key it was\n// renamed from). same: those variables are what its text compiles to (for a new cell: it compiles to none).\ntype CellState = { readonly held: boolean; readonly same: boolean };"}*/0);};
-const _1115r7e = function _$ss$type$InstallStep() {return (void /*{lang:"ss"}*//*ss^{"d":"// One define step of an install: the indexes in program of the cells it defines, in order. The first cell's own\n// variables are its anchor; a first cell that has none goes after the variables of cell after, or before the module's\n// first cell when after is null.\ntype InstallStep = { readonly cells: readonly number[]; readonly after: number | null };"}*/0);};
-const _j7416i9 = function _installSteps(ss_out,ss_closure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The define steps of an install. A changed held cell is a step of its own. A run of new cells is one step, which\n// defineNow places in sequence (as separate steps each went right after the anchor, the second before the first). Only\n// a new cell that makes a step starts a run: one that compiles to nothing joined the next new cell to the step of a\n// changed cell further up (review round 6).\nconst installSteps = ","t":";"}*/() => (cells/*ss:: readonly CellState[]*/)/*ss:: readonly InstallStep[]*/ => {
+const _roi2bjv = function _$ss$type$CellState() {return (void /*{lang:"ss"}*//*ss^{"d":"// A cell of program as install finds it. held: the Runtime has variables for it (under its key or the key it was\n// renamed from). same: those variables are what its text compiles to (for a new cell: it compiles to none).\ntype CellState = { readonly held: boolean; readonly same: boolean };"}*/0);};
+const _qgd2c61 = function _$ss$type$InstallStep() {return (void /*{lang:"ss"}*//*ss^{"d":"// One define step of an install: the indexes in program of the cells it defines, in order. The first cell's own\n// variables are its anchor; a first cell that has none goes after the variables of cell after, or before the module's\n// first cell when after is null.\ntype InstallStep = { readonly cells: readonly number[]; readonly after: number | null };"}*/0);};
+const _ofm2tv4 = function _installSteps(ss_out,ss_closure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The define steps of an install. A changed held cell is a step of its own. A run of new cells is one step, which\n// defineNow places in sequence (as separate steps each went right after the anchor, the second before the first). Only\n// a new cell that makes a step starts a run: one that compiles to nothing joined the next new cell to the step of a\n// changed cell further up (review round 6).\nconst installSteps = ","t":";"}*/() => (cells/*ss:: readonly CellState[]*/)/*ss:: readonly InstallStep[]*/ => {
   const steps/*ss:: InstallStep[]*/ = [];
   let lastHeld/*ss:: number | null*/ = null;
   let inRun = false;
@@ -64030,11 +64025,25 @@ const _j7416i9 = function _installSteps(ss_out,ss_closure) {return (ss_out.cell(
   }
   return steps;
 })(), "installSteps", 1));};
-const _yhreke3 = function _removedKeys(ss_SsSet,ss_out,ss_closure) { const Set = ss_SsSet; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The keys the Runtime holds that program has neither as a cell's key nor as the key a cell was renamed from: deleted.\nconst removedKeys = ","t":";"}*/() => (runtimeKeys/*ss:: readonly CellKey[]*/, cells/*ss:: readonly ProgramCell[]*/, from/*ss:: readonly CellKey[]*/)/*ss:: readonly CellKey[]*/ => {
+const _lvshhuz = function _removedKeys(ss_SsSet,ss_out,ss_closure) { const Set = ss_SsSet; return ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The keys the Runtime holds that program has neither as a cell's key nor as the key a cell was renamed from: deleted.\nconst removedKeys = ","t":";"}*/() => (runtimeKeys/*ss:: readonly CellKey[]*/, cells/*ss:: readonly ProgramCell[]*/, from/*ss:: readonly CellKey[]*/)/*ss:: readonly CellKey[]*/ => {
   const kept = new Set([...cells.map((c) => c.key), ...from]);
   return runtimeKeys.filter(/*ss+*/ss_closure(/*ss-*/(k) => !kept.has(k)/*ss+*/, (ss_i) => ss_i < 0 ? 1 : kept)/*ss-*/);
 })(), "removedKeys", 1); };
-const _rkqeob2 = function _modulesToRun(ss_out,ss_closure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The modules a commit of program starts an install for: a revision past the one installed and past any run queued (a\n// queued run reads the newest program when it starts).\nconst modulesToRun = ","t":";"}*/() => (p/*ss:: Program*/, installed/*ss:: Map<ModuleName, number>*/, queued/*ss:: Map<ModuleName, number>*/)/*ss:: readonly ProgramModule[]*/ =>
+const _eyutngp = function _$ss$type$RunKind() {return (void /*{lang:"ss"}*//*ss^{"d":"// A run on a module's chain: the install of a committed revision, or a recheck of the installed one (what its cells\n// check against changed and their texts did not).\ntype RunKind = \"install\" | \"recheck\";"}*/0);};
+const _n0e69o6 = function _$ss$type$RunFacts() {return (void /*{lang:"ss"}*//*ss^{"d":"// What a run finds when it starts on the module's chain.\ntype RunFacts = {\n  readonly revision: number | null; // program's revision of the module (null: not in program)\n  readonly installedAt: number; // the revision install has\n  readonly held: boolean; // meta holds a Runtime module under the name\n  readonly namedAway: boolean; // that module has another name now (runtime.mains)\n  readonly recordsMoved: boolean; // its outside records differ from the last install's (a recheck reads it)\n  readonly staged: boolean; // an edit for it waits for program's commit\n};"}*/0);};
+const _0sozli2 = function _$ss$type$RunGate() {return (void /*{lang:"ss"}*//*ss^{"d":"type RunGate = \"skip\" | \"skipRecheck\" | \"release\" | \"go\";"}*/0);};
+const _m2w330p = function _runGate(ss_out) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// Whether a run goes on. An install goes on while its revision is not installed; a module given a name since is let go\n// (the merge would adopt it under its new name, and meta and the core would both write it; review 7). A recheck goes\n// on only for an installed revision whose outside records moved or that the core's settle forced; it is skipped while\n// an edit waits for its commit, as that commit's install compiles against the imports as they are then (installed\n// now, it defined the old program for one turn; review, 2026-12-05). skipRecheck: a skip the registry counts.\nconst runGate = ","t":";"}*/() => (kind/*ss:: RunKind*/, f/*ss:: RunFacts*/, force/*ss:: boolean*/)/*ss:: RunGate*/ => {
+  const revision = f.revision;
+  if (revision === null) return "skip";
+  if (kind === "install") {
+    if (f.installedAt >= revision) return "skip";
+    return f.held && f.namedAway ? "release" : "go";
+  }
+  if (f.installedAt < revision) return "skip";
+  if (!f.held || (!force && !f.recordsMoved) || f.staged) return "skipRecheck";
+  return "go";
+})(), "runGate", 1));};
+const _aa4hes5 = function _modulesToRun(ss_out,ss_closure) {return (ss_out.cell(() => (/*{lang:"ss"}*//*ss^{"h":"// The modules a commit of program starts an install for: a revision past the one installed and past any run queued (a\n// queued run reads the newest program when it starts).\nconst modulesToRun = ","t":";"}*/() => (p/*ss:: Program*/, installed/*ss:: Map<ModuleName, number>*/, queued/*ss:: Map<ModuleName, number>*/)/*ss:: readonly ProgramModule[]*/ =>
   p.filter(/*ss+*/ss_closure(/*ss-*/(m) => (installed.get(m.name) ?? 0) < m.revision && (queued.get(m.name) ?? 0) < m.revision/*ss+*/, (ss_i) => ss_i < 0 ? 2 : ss_i === 0 ? installed : queued)/*ss-*/))(), "modulesToRun", 1));};
 const _ubtlrc = function _test_meta_texts_differ(textsDiffer) {
   const m = (o) => new Map(Object.entries(o));
@@ -64069,6 +64078,44 @@ const _ya4opv = function _test_meta_outside_edits(outsideEdits) {
     const got = outsideEdits(m(now), m(base), fly && m(fly), m(prog));
     if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
   }
+  return `${cases.length} cases`;
+};
+const _166jfq1 = function _test_meta_merge_plan(mergePlan) {
+  const m = (o) => new Map(Object.entries(o));
+  const cs = (o) => Object.entries(o).map(([key, text]) => ({ key, text }));
+  const prog = (revision, o) => ({ name: "~m", revision, cells: cs(o).map((c) => ({ id: c.key + "@1", ...c })) });
+  const f = (o) => ({ alive: true, held: true, manages: true, cells: [], prog: null, installedAt: 0, base: null, inFlight: null, ...o });
+  const cases = [
+    ["disposed, held", f({ alive: false }), { kind: "release" }],
+    ["disposed, not meta's", f({ alive: false, held: false }), { kind: "none" }],
+    ["new module", f({ cells: cs({ n: "n = 1" }) }), { kind: "adopt", cells: cs({ n: "n = 1" }) }],
+    ["new module meta does not manage", f({ cells: cs({ n: "n = 1" }), manages: false }), { kind: "none" }],
+    ["new module with no SoundScript cells", f({}), { kind: "none" }],
+    ["program has it", f({ cells: cs({ n: "n = 1" }), prog: prog(1, { n: "n = 1" }), installedAt: 1, base: m({ n: "n = 1" }) }), { kind: "none" }],
+    // before the first install ends the Runtime may lack program's cells (S12_13 lost n, 2026-12-04)
+    ["first install not ended", f({ cells: [], prog: prog(1, { n: "n = 1" }) }), { kind: "defer" }],
+    ["raw delete", f({ cells: [], prog: prog(1, { n: "n = 1" }), installedAt: 1, base: m({ n: "n = 1" }) }), { kind: "edits", edits: [{ key: "n", text: null }] }],
+    ["no base, installed: diff from program", f({ cells: cs({ n: "n = 2" }), prog: prog(1, { n: "n = 1" }), installedAt: 1 }), { kind: "edits", edits: [{ key: "n", text: "n = 2" }] }],
+    ["order differs, texts are the install's", f({ cells: cs({ b: "b = 1", a: "a = 1" }), prog: prog(1, { a: "a = 1", b: "b = 1" }), installedAt: 1, base: m({ a: "a = 1", b: "b = 1" }) }), { kind: "none" }]
+  ];
+  for (const [what, facts, want] of cases) {
+    const got = mergePlan(facts);
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
+  }
+  return `${cases.length} cases`;
+};
+const _lv4jt5 = function _test_meta_change_needs_recheck(changeNeedsRecheck) {
+  const v = (name, o = {}) => ({ name, ss: false, isImport: false, ...o });
+  const cases = [
+    ["a JavaScript cell added", v("x"), null, true],
+    ["a JavaScript cell deleted", null, v("x"), true],
+    ["a JavaScript cell renamed", v("y"), v("x"), true],
+    ["a JavaScript cell redefined under its name", v("x"), v("x"), false],
+    ["an import redefined", v("x", { isImport: true }), v("x", { isImport: true }), true],
+    ["a SoundScript cell renamed", v("y", { ss: true }), v("x", { ss: true }), false],
+    ["an unnamed variable", v(null), null, false]
+  ];
+  for (const [what, a, b, want] of cases) if (changeNeedsRecheck(a, b) !== want) throw new Error(`${what}: expected ${want}`);
   return `${cases.length} cases`;
 };
 const _1kruwk3 = function _test_meta_rename_sources(renameSources) {
@@ -64114,6 +64161,29 @@ const _prbgfe = function _test_meta_removed_keys(removedKeys) {
   for (const [what, keys, cells, from, want] of cases) {
     const got = removedKeys(keys, cells, from);
     if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
+  }
+  return `${cases.length} cases`;
+};
+const _xbdeia = function _test_meta_run_gate(runGate) {
+  const f = (o) => ({ revision: 2, installedAt: 1, held: true, namedAway: false, recordsMoved: false, staged: false, ...o });
+  const cases = [
+    ["install: not in program", "install", f({ revision: null }), false, "skip"],
+    ["install: installed already", "install", f({ installedAt: 2 }), false, "skip"],
+    ["install: pending", "install", f({}), false, "go"],
+    ["install: a module meta never held", "install", f({ held: false }), false, "go"],
+    // review 7: the merge would adopt it under its new name, and meta and the core would both write it
+    ["install: given a name since", "install", f({ namedAway: true }), false, "release"],
+    ["recheck: revision not installed yet", "recheck", f({ recordsMoved: true }), false, "skip"],
+    ["recheck: records the same", "recheck", f({ installedAt: 2 }), false, "skipRecheck"],
+    ["recheck: records moved", "recheck", f({ installedAt: 2, recordsMoved: true }), false, "go"],
+    ["recheck: forced by the core's settle", "recheck", f({ installedAt: 2 }), true, "go"],
+    // review 2026-12-05: installed now, it defined the old program for one turn
+    ["recheck: an edit waits for its commit", "recheck", f({ installedAt: 2, recordsMoved: true, staged: true }), false, "skipRecheck"],
+    ["recheck: no module held", "recheck", f({ installedAt: 2, held: false }), true, "skipRecheck"]
+  ];
+  for (const [what, kind, facts, force, want] of cases) {
+    const got = runGate(kind, facts, force);
+    if (got !== want) throw new Error(`${what}: ${got}, expected ${want}`);
   }
   return `${cases.length} cases`;
 };
@@ -64543,6 +64613,23 @@ const _cchx9b = function _test_meta_core_duplicate_rule_skips_placeholders(meta_
     return "a placeholder (type 2) does not block a state cell; a duplicate (type 3) of its handle is refused";
   } finally { E.dispose(); }
 };
+const _1kc5byc = async function _test_meta_report_before_the_first_install_keeps_the_cell(meta_scratch,ss_moduleName,meta_registry,ss_language,meta_layer,$0) {
+  // a report between the first commit of a new module and its first install: the Runtime lacks the cell program holds,
+  // which is not an outside delete (mergePlan's defer). Diffed against program, the report removed the new cell
+  // (control, 2026-12-10: "program has [], not [n]")
+  const E = meta_scratch(), name = ss_moduleName(E.m);
+  try {
+    let reported = false;
+    meta_registry.test.hooks.set(E.m, { before: async () => { meta_registry.test.hooks.delete(E.m); meta_registry.mergeOutsideWrite(E.m); reported = true; } });
+    await ss_language.apply("const n = () => 1;", [], E.at);
+    if (!reported) throw new Error("the hook did not run");
+    await meta_layer.whenSettled(E.m);
+    const cells = ($0.value ?? []).find((x) => x.name === name)?.cells.map((c) => c.key) ?? [];
+    if (cells.join() !== "n") throw new Error(`program has [${cells}], not [n]`);
+    if ((await E.read("n")) !== 1) throw new Error(`n is ${JSON.stringify(await E.read("n"))}, not 1`);
+    return "program and the Runtime keep n = 1";
+  } finally { meta_registry.test.hooks.delete(E.m); E.dispose(); }
+};
 const _1wcmhsj = async function _test_meta_report_before_the_defines_is_not_an_edit(meta_scratch,ss_moduleName,ss_language,meta_registry,$0) {
   // an outside report made while an install runs, before its defines: the Runtime still holds the text the last install
   // left, which is not an outside edit (in Chromium most installs got such a report, and each put the old text back)
@@ -64804,55 +64891,68 @@ export default function define(runtime, observer) {
 
   $def("_1wwh5fp", null, ["md"], _1wwh5fp);  
   $def("_2wa5j", "meta_registry", [], _2wa5j);  
-  $def("_rexviw", "install", ["meta_registry","viewof program","ss_language","ss_outside","ss_moduleCells","ss_moduleName","ss_context","renameSources","runtime","ss_isSs","soundscript","installSteps","removedKeys","ss_deleted","textsDiffer","adoptModule","ss_sweep","modulesToRun","invalidation"], _rexviw);  
-  $def("_l4gc56", "meta_layer", ["meta_registry","ss_moduleName","ss_language","ss_instances","viewof program","ss_moduleCells","adoptModule","removeModule","graphCaughtUp","insertCell","renameCell","editCell","removeCell","ss_outside","ss_isSs","outsideEdits","invalidation"], _l4gc56);  
+  $def("_19wv4nx", "install", ["meta_registry","viewof program","ss_language","ss_outside","ss_moduleCells","ss_moduleName","ss_context","renameSources","runtime","ss_isSs","soundscript","installSteps","removedKeys","ss_deleted","textsDiffer","runGate","adoptModule","ss_sweep","modulesToRun","invalidation"], _19wv4nx);  
+  $def("_6asypa", "meta_layer", ["meta_registry","ss_moduleName","ss_language","ss_instances","viewof program","ss_moduleCells","adoptModule","removeModule","graphCaughtUp","insertCell","renameCell","editCell","removeCell","ss_isSs","ss_outside","changeNeedsRecheck","mergePlan","invalidation"], _6asypa);  
   $def("_19b7bd5", "meta_scratch", ["runtime","soundscript"], _19b7bd5);  
   $def("_1ig73fl", "test_meta_remove_one_answer", ["meta_scratch","ss_language","meta_layer","graphCaughtUp","ss_moduleName"], _1ig73fl);  
   $def("_koe452", "test_meta_commits_once", ["meta_scratch","ss_language","ss_moduleName","meta_layer","meta_registry","editCell"], _koe452);  
   $def("_1qblxa5", "test_meta_one_writer", ["meta_scratch","ss_moduleName","ss_language","meta_registry"], _1qblxa5);  
   $def("_9g7xh3", "test_meta_outside_delete", ["meta_scratch","ss_language","meta_registry","ss_moduleName","meta_layer"], _9g7xh3);  
-  $def("_grn42ja", "$ss$type$ModuleName", [], _grn42ja);  
-  $def("_qvuswnf", "$ss$type$CellKey", [], _qvuswnf);  
-  $def("_3ibbukg", "$ss$type$CellId", [], _3ibbukg);  
-  $def("_9sxj105", "$ss$type$ProgramCell", [], _9sxj105);  
-  $def("_amtwdwe", "$ss$type$CellSource", [], _amtwdwe);  
-  $def("_9x4w80z", "$ss$type$ProgramModule", [], _9x4w80z);  
-  $def("_arvzry5", "$ss$type$Program", [], _arvzry5);  
+  $def("_a0i9xku", "$ss$type$ModuleName", [], _a0i9xku);  
+  $def("_hcezpvm", "$ss$type$CellKey", [], _hcezpvm);  
+  $def("_cked0o3", "$ss$type$CellId", [], _cked0o3);  
+  $def("_b4y760f", "$ss$type$ProgramCell", [], _b4y760f);  
+  $def("_xot5czf", "$ss$type$CellSource", [], _xot5czf);  
+  $def("_zgzhpft", "$ss$type$ProgramModule", [], _zgzhpft);  
+  $def("_p0euhf5", "$ss$type$Program", [], _p0euhf5);  
   main.define("module @tomlarkworthy/soundscript-runtime", async () => runtime.module((await import("/@tomlarkworthy/soundscript-runtime.js?v=4")).default));  
   main.define("ss_state", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("state", "ss_state", _));  
   main.define("ss_ref", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("ref", "ss_ref", _));  
-  $def("_y0vs1kh", "viewof program", ["ss_state","ss_ref"], _y0vs1kh);  
-  $def("_5w9kwl2", "program", ["Generators","viewof program"], _5w9kwl2);  
+  $def("_kooxh8p", "viewof program", ["ss_state","ss_ref"], _kooxh8p);  
+  $def("_yidrdka", "program", ["Generators","viewof program"], _yidrdka);  
   main.define("ss_out", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("out", "ss_out", _));  
-  $def("_dgzqp25", "newCellId", ["ss_out"], _dgzqp25);  
+  $def("_exj6vds", "newCellId", ["ss_out"], _exj6vds);  
   main.define("ss_closure", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("closure", "ss_closure", _));  
-  $def("_3lq93ov", "withCell", ["ss_out","ss_closure","newCellId"], _3lq93ov);  
-  $def("_lrq83pj", "withCellAfter", ["ss_out","ss_closure","newCellId"], _lrq83pj);  
-  $def("_kr88ymi", "updateModule", ["ss_out","ss_closure"], _kr88ymi);  
+  $def("_w3nlpdx", "withCell", ["ss_out","ss_closure","newCellId"], _w3nlpdx);  
+  $def("_xtjthzm", "withCellAfter", ["ss_out","ss_closure","newCellId"], _xtjthzm);  
+  $def("_vrfp3bf", "updateModule", ["ss_out","ss_closure"], _vrfp3bf);  
   main.define("ss_rejected", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("rejected", "ss_rejected", _));  
   main.define("ss_release", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("release", "ss_release", _));  
-  $def("_qiuygsm", "editCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule","withCell"], _qiuygsm);  
+  $def("_na5rb64", "editCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule","withCell"], _na5rb64);  
   main.define("ss_action", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("action", "ss_action", _));  
-  $def("_eiyebpm", "renameCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule","withCell"], _eiyebpm);  
-  $def("_e3tqe6s", "insertCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule","withCellAfter"], _e3tqe6s);  
-  $def("_cwa129s", "removeCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule"], _cwa129s);  
-  $def("_owe3w0p", "removeModule", ["ss_action","ss_out","ss_closure","viewof program"], _owe3w0p);  
-  $def("_x36iw17", "adoptModule", ["ss_action","ss_out","ss_closure","viewof program","updateModule","newCellId"], _x36iw17);  
-  $def("_7q9df1f", "$ss$type$OutsideEdit", [], _7q9df1f);  
-  $def("_6mqsz4k", "textsDiffer", ["ss_out"], _6mqsz4k);  
-  $def("_rciitdm", "outsideEdits", ["ss_out"], _rciitdm);  
-  $def("_d90iznf", "renameSources", ["ss_SsSet","ss_out","ss_closure"], _d90iznf);  
+  $def("_myyxzu7", "renameCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule","withCell"], _myyxzu7);  
+  $def("_1icvtu2", "insertCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule","withCellAfter"], _1icvtu2);  
+  $def("_mw009ic", "removeCell", ["ss_action","ss_out","ss_closure","viewof program","updateModule"], _mw009ic);  
+  $def("_t8cowyw", "removeModule", ["ss_action","ss_out","ss_closure","viewof program"], _t8cowyw);  
+  $def("_7lkd4yj", "adoptModule", ["ss_action","ss_out","ss_closure","viewof program","updateModule","newCellId"], _7lkd4yj);  
+  $def("_i9528gi", "$ss$type$OutsideEdit", [], _i9528gi);  
+  $def("_rszx02n", "textsDiffer", ["ss_out"], _rszx02n);  
+  $def("_f6z90j6", "outsideEdits", ["ss_out"], _f6z90j6);  
+  $def("_9kfukyz", "$ss$type$MergeFacts", [], _9kfukyz);  
+  $def("_6h1odkj", "$ss$type$MergePlan", [], _6h1odkj);  
+  $def("_0pn9d77", "mergePlan", ["ss_SsMap","ss_out","ss_closure","outsideEdits"], _0pn9d77);  
+  main.define("ss_SsMap", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("SsMap", "ss_SsMap", _));  
+  $def("_6nrnzyb", "$ss$type$ChangedVariable", [], _6nrnzyb);  
+  $def("_3f5ah28", "changeNeedsRecheck", ["ss_out"], _3f5ah28);  
+  $def("_jsil1rv", "renameSources", ["ss_SsSet","ss_out","ss_closure"], _jsil1rv);  
   main.define("ss_SsSet", ["module @tomlarkworthy/soundscript-runtime", "@variable"], (_, v) => v.import("SsSet", "ss_SsSet", _));  
-  $def("_qoqwfbp", "$ss$type$CellState", [], _qoqwfbp);  
-  $def("_1115r7e", "$ss$type$InstallStep", [], _1115r7e);  
-  $def("_j7416i9", "installSteps", ["ss_out","ss_closure"], _j7416i9);  
-  $def("_yhreke3", "removedKeys", ["ss_SsSet","ss_out","ss_closure"], _yhreke3);  
-  $def("_rkqeob2", "modulesToRun", ["ss_out","ss_closure"], _rkqeob2);  
+  $def("_roi2bjv", "$ss$type$CellState", [], _roi2bjv);  
+  $def("_qgd2c61", "$ss$type$InstallStep", [], _qgd2c61);  
+  $def("_ofm2tv4", "installSteps", ["ss_out","ss_closure"], _ofm2tv4);  
+  $def("_lvshhuz", "removedKeys", ["ss_SsSet","ss_out","ss_closure"], _lvshhuz);  
+  $def("_eyutngp", "$ss$type$RunKind", [], _eyutngp);  
+  $def("_n0e69o6", "$ss$type$RunFacts", [], _n0e69o6);  
+  $def("_0sozli2", "$ss$type$RunGate", [], _0sozli2);  
+  $def("_m2w330p", "runGate", ["ss_out"], _m2w330p);  
+  $def("_aa4hes5", "modulesToRun", ["ss_out","ss_closure"], _aa4hes5);  
   $def("_ubtlrc", "test_meta_texts_differ", ["textsDiffer"], _ubtlrc);  
   $def("_ya4opv", "test_meta_outside_edits", ["outsideEdits"], _ya4opv);  
+  $def("_166jfq1", "test_meta_merge_plan", ["mergePlan"], _166jfq1);  
+  $def("_lv4jt5", "test_meta_change_needs_recheck", ["changeNeedsRecheck"], _lv4jt5);  
   $def("_1kruwk3", "test_meta_rename_sources", ["renameSources"], _1kruwk3);  
   $def("_1m41bmy", "test_meta_install_steps", ["installSteps"], _1m41bmy);  
   $def("_prbgfe", "test_meta_removed_keys", ["removedKeys"], _prbgfe);  
+  $def("_xbdeia", "test_meta_run_gate", ["runGate"], _xbdeia);  
   $def("_1izv7ef", "test_meta_modules_to_run", ["modulesToRun"], _1izv7ef);  
   main.define("module @tomlarkworthy/soundscript", async () => runtime.module((await import("/@tomlarkworthy/soundscript.js?v=4")).default));  
   main.define("ss_language", ["module @tomlarkworthy/soundscript", "@variable"], (_, v) => v.import("ss_language", _));  
@@ -64894,6 +64994,7 @@ export default function define(runtime, observer) {
   $def("_1c0efly", "test_meta_commit_during_install_is_kept", ["meta_scratch","ss_moduleName","ss_language","viewof program","meta_registry","editCell","meta_layer"], _1c0efly);  
   $def("_123i6si", "test_meta_first_edit_keeps_cells_meta_did_not_see", ["meta_scratch","ss_moduleName","soundscript","ss_context","ss_language","viewof program"], _123i6si);  
   $def("_cchx9b", "test_meta_core_duplicate_rule_skips_placeholders", ["meta_scratch","ss_language"], _cchx9b);  
+  $def("_1kc5byc", "test_meta_report_before_the_first_install_keeps_the_cell", ["meta_scratch","ss_moduleName","meta_registry","ss_language","meta_layer","viewof program"], _1kc5byc);  
   $def("_1wcmhsj", "test_meta_report_before_the_defines_is_not_an_edit", ["meta_scratch","ss_moduleName","ss_language","meta_registry","viewof program"], _1wcmhsj);  
   $def("_oh0phi", "test_meta_new_cell_goes_beside", ["meta_scratch","ss_moduleName","ss_language","viewof program","ss_moduleCells"], _oh0phi);  
   $def("_nf5hel", "test_meta_new_cell_goes_first", ["meta_scratch","ss_moduleName","ss_language","meta_layer","insertCell","viewof program","ss_moduleCells"], _nf5hel);  
