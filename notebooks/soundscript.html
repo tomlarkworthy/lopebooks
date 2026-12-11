@@ -21849,12 +21849,16 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     if (tx !== null) ss_sent.checked.add(module);
     for (const o of others) ss_sent.checked.add(o.module);
     let k = 0;
+    const freed = [];
     const out = batches.map((b, i) => {
-      const vs = defineNow(module, b.defs, b.old, b.anchor, tx, all.slice(k, (k += b.defs.length)), b.entry ?? null);
+      const vs = defineNow(module, b.defs, b.old, b.anchor, tx, all.slice(k, (k += b.defs.length)), b.entry ?? null, freed);
       if (i === 0) afterFirst?.();
       return vs;
     });
-    for (const o of others) for (const b of o.batches) defineNow(o.module, b.defs, b.old, b.anchor, tx, all.slice(k, (k += b.defs.length)));
+    for (const o of others) for (const b of o.batches) defineNow(o.module, b.defs, b.old, b.anchor, tx, all.slice(k, (k += b.defs.length)), null, freed);
+    // a rename moves the old name's readers to a placeholder (_type 2) before their batches redefine them; one left with
+    // no reader goes, as after a delete, else a later cell of that name is taken for another language's (prep takesOther)
+    for (const [m, n] of freed) { const p = m._scope.get(n); if (p?._type === 2 && !p._outputs.size) m._scope.delete(n); }
     // an apply of the checker or the runtime knows its stamp's verdict: the lint page has no rejected cell under it
     if (tx !== null && (module === ss_checkerModule || module === ss_runtimeModule)) (lintPageOk() ? ss_sent.lint.ok : ss_sent.lint.notOk)(ss_memoStamp());
     // now, not at onCodeChange (it reports after the Runtime computed the edit: 15 to 25 ms later, measured)
@@ -21863,11 +21867,21 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   };
   const define = async (module, defs, old, anchor, tx = null) => (await defineAll(module, [{ defs, old, anchor }], tx))[0];
   // entry: {name, entry} of a draft (ss_memo), kept on the new definitions of that cell
-  const defineNow = (module, defs, old, anchor, tx, fns, entry = null) => {
-    const fresh = [];
+  // freed: [module, name] of each old name a rename gave up (defineAll)
+  const defineNow = (module, defs, old, anchor, tx, fns, entry = null, freed = []) => {
+    const fresh = [], renamed = [];
+    // a renamed cell keeps its Variables (and pids): a new name takes an old variable no name took, of the same role
+    const isHandle = (n) => soundscript.handleName(keyOf(n)) === n;
+    const taken = new Set(defs.map((d) => module._scope.get(d.name)).filter((v) => old.has(v)));
+    const spare = [...old].filter((v) => !taken.has(v) && v._type === 1 && isSs(v));
     const next = defs.map((d, i) => {
       let v = module._scope.get(d.name);
       if (!v || !old.has(v)) {
+        const k = spare.findIndex((s) => isHandle(s._name) === isHandle(d.name));
+        v = k < 0 ? null : spare.splice(k, 1)[0];
+        if (v) { renamed.push(v._value); freed.push([module, v._name]); }
+      }
+      if (!v) {
         v = module.variable({});
         v.pid = "_" + Math.random().toString(36).slice(2, 9);
         fresh.push(v);
@@ -21884,6 +21898,8 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     }
     const drop = (v) => { ss_deleted(v); v.delete(); };
     for (const v of old) if (!next.includes(v)) tx ? tx.doomed.push(v) : drop(v);
+    // what the old name's run made ends as a deleted cell's does; invalidation alone would leave a parked listener
+    for (const x of renamed) soundscript.release(x);
     return next;
   };
   const same = (vs, defs) => vs.length === defs.length && defs.every((d) => {
@@ -22521,7 +22537,8 @@ const _ss63_0 = async function _test_ss_failed_apply_changes_nothing(ss_tests_on
   // apply defines the edit and every cell it recompiles, or none of them
   let end;
   const done = new Promise((r) => (end = r));
-  const snap = (m) => JSON.stringify([...runtime._variables].filter((v) => v._module === m).map((v) => [v._name, String(v._definition), v._inputs.map((i) => i._name)]));
+  // own: defined variables only; the Runtime's placeholders (_type 2) for runtime inputs the edit read are left
+  const snap = (m, own = false) => JSON.stringify([...runtime._variables].filter((v) => v._module === m && (!own || v._type === 1)).map((v) => [v._name, String(v._definition), v._inputs.map((i) => i._name)]));
   try {
     const inst = await ss_instance(ss_module, done);
     const v = inst._scope.get("tally");
@@ -22533,7 +22550,12 @@ const _ss63_0 = async function _test_ss_failed_apply_changes_nothing(ss_tests_on
     try { await ss_language.apply(source, [v]); } catch (e) { threw = e; } finally { ss_language.faults.afterEditDefine = null; }
     if (!threw) throw new Error("the injected fault did not reach apply's caller");
     if (snap(inst) !== before) throw new Error("a failed apply left the module changed");
-    return `the injected fault "${threw.message}" left the module as it was`;
+    // a rename (tally to tally2) that fails gives the Variable its old name back; one writer of the fault, in turn
+    const own = snap(inst, true);
+    ss_language.faults.afterEditDefine = inst;
+    try { await ss_language.apply(source.replace("const tally ", "const tally2 "), [v]); threw = null; } catch (e) { threw = e; } finally { ss_language.faults.afterEditDefine = null; }
+    if (!threw || inst._scope.get("tally") !== v || inst._scope.has("tally2") || snap(inst, true) !== own) throw new Error(`a failed rename: ${threw ? "" : "no fault; "}tally ${inst._scope.get("tally") === v ? "kept" : "lost"} its Variable${inst._scope.has("tally2") ? "; tally2 stayed" : ""}`);
+    return `the injected fault "${threw.message}" left the module as it was, also on a rename`;
   } finally { end(); }
 };
 const _ss64_0 = async function _test_ss_instance_keeps_user_ids(ss_tests_on,ss_instance,ss_module,ss_language) {
@@ -22955,7 +22977,7 @@ const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_
     const set = await a.value("setKept");
     set();
     if (!(await frames(async () => (await a.value("deletedKept")) === 7))) throw new Error("deletedKept did not become 7");
-    const doomed = [...runtime._variables].filter((v) => v._module === a && v._name !== soundscript.INPUTS.rejected);
+    const doomed = [...runtime._variables].filter((v) => v._module === a && v._name !== soundscript.INPUTS.rejected && !/^(module |@|ss_)/.test(v._name));
     let seen;
     const deletionSeen = new Promise((r) => (seen = r));
     const off = onCodeChange(({ variable, previous }) => { if (variable === null && doomed.includes(previous?.variable)) seen(); });
@@ -23108,6 +23130,81 @@ const _sscompiledmod_0 = async function _test_ss_compiled_cell_names_its_module(
     return `seven compiles to out.cell(..., "seven", ..., ${JSON.stringify(NAME)})`;
   } finally { K.dispose(); }
 };
+const _ssrenamekeeps_0 = async function _test_ss_rename_keeps_the_variable(ss_tests_on,ss_scratch) {
+  ss_tests_on;
+  // An edit that renames a cell redefines the cell's Variable, so its pid (the key of its editor and options) stays.
+  const K = ss_scratch({ bound: true });
+  try {
+    const m = await K.mod(["const a = 1;"]);
+    const v = m._scope.get("a"), pid = v.pid;
+    await K.apply(m, "const b = 1;", [v]);
+    const b = m._scope.get("b");
+    const got = { renamed: !!b, sameVariable: b === v, samePid: b?.pid === pid, oldNameGone: !m._scope.has("a") };
+    if (!Object.values(got).every(Boolean)) throw new Error(JSON.stringify(got));
+    return `a renamed to b: the same Variable, pid ${pid}`;
+  } finally { K.dispose(); }
+};
+const _ssrenamereaders_0 = async function _test_ss_rename_readers(ss_tests_on,ss_scratch) {
+  ss_tests_on;
+  // A reader of the old name sees it gone, as after a delete, and no placeholder of the old name is left; a reader of
+  // the new name reads the cell. The old name defined again is a new Variable, and the old reader reads it.
+  const K = ss_scratch({ bound: true }), { mod } = K;
+  const err = (p) => p.then((x) => `value ${x}`, (e) => String(e?.message ?? e));
+  try {
+    const m = await mod(["const base = () => 6;", "const r = (base: number) => base + 1;"]);
+    const v = m._scope.get("base");
+    await K.apply(m, "const peak = () => 6;", [v]);
+    if (m._scope.has("base")) throw new Error(`after the rename base is a variable of _type ${m._scope.get("base")._type}`);
+    await K.apply(m, "const s = (peak: number) => peak + 1;");
+    const gone = await err(m.value("r")), s = await m.value("s");
+    if (gone.startsWith("value") || s !== 7) throw new Error(`r gave ${gone}; s ${s}`);
+    await K.apply(m, "const base = () => 2;");
+    const again = m._scope.get("base"), r = await err(m.value("r"));
+    if (again === v || r !== "value 3") throw new Error(`base again: ${again === v ? "the renamed Variable" : `a new Variable named ${again?._name}`}; r ${r}`);
+    return `r: ${gone.slice(0, 60)}; s 7; base defined again is a new Variable and r reads it (3)`;
+  } finally { K.dispose(); }
+};
+const _ssrenamedup_0 = async function _test_ss_rename_onto_a_name_in_use(ss_tests_on,ss_scratch) {
+  ss_tests_on;
+  // a rename onto another SoundScript cell's name is not stored: both cells keep their Variables, pids and definitions
+  const K = ss_scratch({ bound: true });
+  const snap = (m) => JSON.stringify([...m._scope.values()].map((v) => [v._name, v.pid ?? null, String(v._definition)]));
+  try {
+    const m = await K.mod(["const a = 1;", "const c = 2;"]);
+    const before = snap(m);
+    const stored = await K.apply(m, "const c = 3;", [m._scope.get("a")]).then(() => true, () => false);
+    if (stored || snap(m) !== before) throw new Error(`onto c: ${stored ? "stored" : "not stored"}, ${snap(m) === before ? "unchanged" : "changed"}`);
+    return "a renamed onto c: not stored; a and c unchanged";
+  } finally { K.dispose(); }
+};
+const _ssrenamestate_0 = async function _test_ss_rename_state_cell(ss_tests_on,ss_scratch,soundscript) {
+  ss_tests_on;
+  // A state cell has two Variables, its value and its handle (viewof): renamed, each keeps its role. A plain cell
+  // renamed into a state cell keeps its Variable as the value; the handle is new.
+  const K = ss_scratch({ bound: true }), H = soundscript.handleName;
+  try {
+    const m = await K.mod(["const t = (): StateCell<number> => state(0);", "const a = 1;"]);
+    const [val, hdl, a] = ["t", H("t"), "a"].map((n) => m._scope.get(n));
+    await K.apply(m, "const u = (): StateCell<number> => state(0);", [val]);
+    if (m._scope.get("u") !== val || m._scope.get(H("u")) !== hdl) throw new Error(`u ${m._scope.get("u") === hdl ? "took the handle" : "is new"}; ${H("u")} ${m._scope.get(H("u")) === val ? "took the value" : "is new"}`);
+    await K.apply(m, "const w = (): StateCell<number> => state(1);", [a]);
+    if (m._scope.get("w") !== a || m._scope.get(H("w")) === a || (await m.value("w")) !== 1) throw new Error(`w ${m._scope.get("w") === a ? "kept" : "lost"} a's Variable`);
+    return `t -> u: value and handle kept by role; a -> state w: a's Variable is the value`;
+  } finally { K.dispose(); }
+};
+const _ssrenamelisten_0 = async function _test_ss_rename_ends_the_old_listener(ss_tests_on,ss_scratch,soundscript) {
+  ss_tests_on;
+  // The old run's listener (key "onNum in <module>") ends with the rename, before any sweep; the new run's is attached.
+  const K = ss_scratch({ bound: true });
+  try {
+    const m = await K.mod(["const nums = function* () {\n  for (let i = 1; i < 1000000; i++) yield i;\n};", "const add = () => action((v: number) => {});", "const onNum = (nums: Events<number>, add: Action<[number]>) => on(nums, add);"]);
+    const h = await m.value("nums"), l0 = await m.value("onNum");
+    await K.apply(m, "const onTwo = (nums: Events<number>, add: Action<[number]>) => on(nums, add);", [m._scope.get("onNum")]);
+    const l1 = await m.value("onTwo"), n = soundscript.running([h]);
+    if (l1 === l0 || n !== 1) throw new Error(`${n} listeners on nums after the rename`);
+    return "one listener on nums after the rename, the new run's";
+  } finally { K.dispose(); }
+};
 const _ss72_0 = function _ss_test_results(ss_tests_on,htl,tests) {
   ss_tests_on;
   // a long value (an error message) is cut to one line, so the state column stays in view
@@ -23227,6 +23324,11 @@ export default function define(runtime, observer) {
   $def("_ssmainsname_0", "test_ss_module_name_agrees_for_two_mains", ["ss_tests_on","runtime","ss_moduleName"], _ssmainsname_0);
   $def("_sssweeplisten_0", "test_ss_sweep_holds_a_listener_while_its_cell_lives", ["ss_tests_on","ss_scratch","soundscript","ss_sweep"], _sssweeplisten_0);
   $def("_sscompiledmod_0", "test_ss_compiled_cell_names_its_module", ["ss_tests_on","ss_scratch","ss_acorn"], _sscompiledmod_0);
+  $def("_ssrenamekeeps_0", "test_ss_rename_keeps_the_variable", ["ss_tests_on","ss_scratch"], _ssrenamekeeps_0);
+  $def("_ssrenamereaders_0", "test_ss_rename_readers", ["ss_tests_on","ss_scratch"], _ssrenamereaders_0);
+  $def("_ssrenamedup_0", "test_ss_rename_onto_a_name_in_use", ["ss_tests_on","ss_scratch"], _ssrenamedup_0);
+  $def("_ssrenamestate_0", "test_ss_rename_state_cell", ["ss_tests_on","ss_scratch","soundscript"], _ssrenamestate_0);
+  $def("_ssrenamelisten_0", "test_ss_rename_ends_the_old_listener", ["ss_tests_on","ss_scratch","soundscript"], _ssrenamelisten_0);
   $def("_ss72_0", "ss_test_results", ["ss_tests_on","htl","tests"], _ss72_0);
   main.define("module @tomlarkworthy/runtime-sdk", [], async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("runtime", _));
@@ -28609,7 +28711,7 @@ const _ss253_0 = async function _test_spec_S7_7(spec_shown,spec_editor,spec_fram
 const _ss254_0 = function _anonymous(md) {return (md`## 8. Editing a module with broken cells
 
 This section tells you what the notebook does when an edit leaves cells that the checker rejects. The notebook always stores the edit. A rejected cell does not run.`);};
-const _ss255_0 = function _anonymous(md) {return (md`**S8.1** Every edit is stored, also an edit that does not parse. There is one exception: an edit whose text names no cell is not stored. Such a text has no \`const <name>\`, \`let <name>\` or function declaration (S1.1) at its start, after comments and an optional \`export\`. An edit that takes the name of another cell is stored with a different name (S1.6).`);};
+const _ss255_0 = function _anonymous(md) {return (md`**S8.1** Every edit is stored, also an edit that does not parse. There is one exception: an edit whose text names no cell is not stored. Such a text has no \`const <name>\`, \`let <name>\` or function declaration (S1.1) at its start, after comments and an optional \`export\`. An edit that takes the name of another cell is stored with a different name (S1.6). An edit that gives its cell a new name keeps the variable of the cell and its pid, so an open editor and the saved options of the cell stay with it. A cell that takes the old name then fails as after a delete of the cell.`);};
 const _ss256_0 = function _anonymous(md) {return (md`**S8.2** After each edit, every cell is ok, rejected or blocked.
 
 - A rejected cell breaks a rule of its own, does not parse (\`[parse]\`), or uses a construct that the checker has no rule for (\`[unsupported]\`, such as the array method \`flat\`). A cell whose check fails because the type of an input changed is rejected with its own message.
