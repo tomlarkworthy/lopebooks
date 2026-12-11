@@ -20655,7 +20655,8 @@ const _sskit_0 = function _ss_scratch(ss_language,runtime,soundscript,ss_runtime
     })();
     return Promise.race([p, cap]).finally(() => { done = true; });
   };
-  K.frames = async (f, n = 600) => { for (let i = 0; i < n && !(await f()); i++) await frame(); return f(); };
+  // a frame counts toward n only while no step of the apply queue runs: a cold checker step holds it ~14 s (S11.15)
+  K.frames = async (f, n = 600) => { for (let i = 0; i < n && !(await f()); ) { await frame(); if (!ss_language.busy()) i++; } return f(); };
   K.apply = async (m, t, old = []) => { K.at = `apply ${t}`; if (await K.hang(ss_language.apply(t, old, { module: { module: m } })) === undefined) throw new Error(`not stored: ${t}`); };
   K.mod = async (texts = [], setup = () => {}) => {
     const m = runtime.module();
@@ -22342,7 +22343,8 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   // edits and recompiles run one at a time, so a recompile never reads a half-defined module
   // settle(module) queues at most one pending recompile per module
   let queue = Promise.resolve();
-  // moves: a step started or ended, what ss_scratch's watchdog reads
+  // moves: a step started or ended, what ss_scratch's watchdog reads; odd while a step runs (busy): a step's end is
+  // counted before the next step starts
   let moves = 0;
   const serial = (f) => { const r = queue.then(() => { moves++; return f(); }); r.then(() => moves++, () => moves++); queue = r.catch(() => {}); return r; };
   const apply = (...a) => serial(() => applyNow(...a));
@@ -22370,6 +22372,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     inspect,
     apply,
     moves: () => moves,
+    busy: () => moves % 2 === 1,
     faults,
     tuning,
     workerTakes,
@@ -26595,13 +26598,14 @@ const _ss30_0 = function _spec_flush(runtime) {return (async () => {
   for (let i = 0; i < 600; i++) { await new Promise((r) => requestAnimationFrame(r)); if (rt.commits > c0 || idle()) return; }
   throw new Error("no commit and not idle after 600 frames");
 });};
-const _ssuntil_0 = function _spec_until(onCodeChange) {return (async (f, n = 600) => {
+const _ssuntil_0 = function _spec_until(onCodeChange,ss_language) {return (async (f, n = 600) => {
   // f() true: checked now and at each change of the runtime's definitions (the lifecycle's recheck is one); the frame
-  // cap only turns a hang into a failure. The last f()
+  // cap only turns a hang into a failure, and counts only frames in which no step of the apply queue runs (a recheck
+  // waits behind a cold checker step ~14 s). The last f()
   if (f()) return true;
   let off = () => {}, stop = false;
   const hit = new Promise((r) => { off = onCodeChange(() => { if (f()) r(true); }); });
-  const cap = (async () => { for (let i = 0; i < n && !stop; i++) await new Promise((r) => requestAnimationFrame(r)); return f(); })();
+  const cap = (async () => { for (let i = 0; i < n && !stop; ) { await new Promise((r) => requestAnimationFrame(r)); if (!ss_language.busy()) i++; } return f(); })();
   try { return await Promise.race([hit, cap]); } finally { stop = true; off(); }
 });};
 const _ss31_0 = function _spec_frames() {return (async (f, n = 600) => {
@@ -30707,7 +30711,7 @@ export default function define(runtime, observer) {
   $def("_ss28_0", "spec_is", [], _ss28_0);
   $def("_ss29_0", "spec_shown", ["ss_moduleName","spec_module","invalidation"], _ss29_0);
   $def("_ss30_0", "spec_flush", ["runtime"], _ss30_0);
-  $def("_ssuntil_0", "spec_until", ["onCodeChange"], _ssuntil_0);
+  $def("_ssuntil_0", "spec_until", ["onCodeChange","ss_language"], _ssuntil_0);
   $def("_ss31_0", "spec_frames", [], _ss31_0);
   $def("_ss32_0", "spec_runs", ["observe"], _ss32_0);
   $def("_ss33_0", "spec_evals", ["runtime","spec_runs","soundscript"], _ss33_0);
