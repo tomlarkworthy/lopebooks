@@ -46,8 +46,8 @@ Edit blocks in place in the HTML; the unpacked copy is for reading.
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-  <title>@tomlarkworthy/at-login</title>
-  <meta property="og:title" content="@tomlarkworthy/at-login">
+  <title>Publish to npm</title>
+  <meta property="og:title" content="Publish to npm">
   <meta property="og:type" content="website">
   <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyBmaWxsPSJ3aGl0ZSIgd2lkdGg9IjUwcHgiIGhlaWdodD0iNTBweCIgdmlld0JveD0iMCAwIDY0IDY0IiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxyZWN0IGhlaWdodD0iNCIgd2lkdGg9IjQiIHg9IjIwIiB5PSI1MCI+PC9yZWN0PjxyZWN0IGhlaWdodD0iNCIgd2lkdGg9IjE2IiB4PSIyOCIgeT0iNTAiPjwvcmVjdD48cGF0aCBkPSJNMzIsMzhhOCw4LDAsMSwwLTgtOEE4LjAwOSw4LjAwOSwwLDAsMCwzMiwzOFptMC0xMmE0LDQsMCwxLDEtNCw0QTQsNCwwLDAsMSwzMiwyNloiPjwvcGF0aD48cGF0aCBkPSJNNiw2Mkg1OGEyLDIsMCwwLDAsMi0yVjE1YTIsMiwwLDAsMC0uNTg2LTEuNDE0bC0xMS0xMUEyLDIsMCwwLDAsNDcsMkg2QTIsMiwwLDAsMCw0LDRWNjBBMiwyLDAsMCwwLDYsNjJabTQyLTRIMTZWNDZINDhaTTE2LDZIMzF2NGg0VjZoNHY4SDE2Wk04LDZoNFYxNmEyLDIsMCwwLDAsMiwySDQxYTIsMiwwLDAsMCwyLTJWNmgzLjE3Mkw1NiwxNS44MjlWNThINTJWNDRhMiwyLDAsMCwwLTItMkgxNGEyLDIsMCwwLDAtMiwyVjU4SDhaIj48L3BhdGg+PC9zdmc+">
 </head>
@@ -1834,6 +1834,7 @@ viewof published = npmStage({
 | \`stage\` | \`true\` | Show **Stage** and the sign-in. |
 | \`words\` | | Replacements for the widget's strings, by key of \`npmSay.words\`. |
 | \`brain\` | \`"https://cloudbrain.social"\` | The Cloud Brain that stages. |
+| \`id\` | \`pkg.name\` | Keeps the widget's state (version, result) across reruns of its cell. Give two widgets of the same package different ids. |
 
 The value is the last version npm accepted, \`{ stageId, name, version }\`, or \`null\`.`
 )};
@@ -1860,7 +1861,7 @@ md`## How it works
 
 Download builds the tarball in the page: a gzipped ustar archive with every entry under \`package/\`.
 
-Stage sends the same tarball to the Cloud Brain method \`com.lopecode.brain.npm.stage\`, and the service stages it with the saved token. The page cannot do this itself, because the npm registry refuses a publish from a browser (its \`PUT\` has no CORS). Each call carries a JWT from your PDS (\`com.atproto.server.getServiceAuth\`), made for that one method. The Brain checks it, so it knows which account the call is for. An OAuth sign-in asks for the permission \`rpcScope(aud)\` the first time the PDS refuses for scope, so the widget's first call may open the sign-in window again.
+Stage sends the same tarball to the Cloud Brain method \`com.lopecode.brain.npm.stage\`, and the service stages it with the saved token. The page cannot do this itself, because the npm registry refuses a publish from a browser (its \`PUT\` has no CORS). Each call carries a JWT from your PDS (\`com.atproto.server.getServiceAuth\`), made for that one method. The Brain checks it, so it knows which account the call is for. An OAuth sign-in has to allow these methods once (the permission \`rpcScope(aud)\`). The widget asks for it from a click, Stage or **Allow staging**, which opens the sign-in window again; loading the page opens no window.
 
 | method | what it does |
 |---|---|
@@ -1924,6 +1925,8 @@ const _npmSay = function _npmSay(){return(
     buildFailed: "The package could not be built: {message}",
     popupBlocked: "The sign-in window was blocked. Press the button again to open it.",
     signedOut: "Your sign-in has ended. Sign in again.",
+    needsScope: "Your sign-in does not yet allow this notebook to stage on npm.",
+    allowScope: "Allow staging",
     failed: "The Brain answered {status}: {message}"
   };
   const say = (key, vars = {}, overrides = {}) => String(overrides[key] ?? words[key] ?? key).split(/(\{[a-zA-Z]+\})/).map((part) => (part.startsWith("{") && part.endsWith("}") && part.slice(1, -1) in vars ? String(vars[part.slice(1, -1)]) : part)).join("");
@@ -1951,11 +1954,12 @@ const _formatSize = function _formatSize(){return(
 )};
 const _tgz = function _tgz(Blob,Response,CompressionStream){return(
 async function tgz(files, { mtime = Math.floor(Date.now() / 1000) } = {}) {
-  // 512-byte ustar headers, then gzip. A path stays under 100 bytes.
+  // 512-byte ustar headers, then gzip. A longer path than the header's 100 bytes is refused, not cut.
   const enc = new TextEncoder();
   const blocks = [];
   const oct = (n, len) => n.toString(8).padStart(len - 1, "0") + "\0";
   for (const [path, text] of Object.entries(files)) {
+    if (enc.encode(path).length > 100) throw new Error(path + " is longer than the 100 bytes a tar header holds");
     const data = typeof text === "string" ? enc.encode(text) : text;
     const h = new Uint8Array(512);
     const put = (s, off) => h.set(enc.encode(s), off);
@@ -2031,7 +2035,7 @@ const _createNpmClient = function _createNpmClient(didAud,rpcScope,RPC_METHODS,U
   const aud = () => (audOnce ??= didAud(base, fetch));
   // A refusal for scope: the PDS names a scope in its error or message.
   const forScope = (status, body) => status >= 400 && status < 500 && `${(body && body.error) || ""} ${(body && body.message) || ""}`.toLowerCase().includes("scope");
-  const serviceAuth = async (method) => {
+  const serviceAuth = async (method, { interactive = true } = {}) => {
     if (!current) throw fail(401, "SignedOut", "not signed in");
     const a = await aud();
     const ask = async () => {
@@ -2040,6 +2044,7 @@ const _createNpmClient = function _createNpmClient(didAud,rpcScope,RPC_METHODS,U
     };
     let got = await ask();
     if (!got.ok && current.authType === "oauth" && forScope(got.status, got.body)) {
+      if (!interactive) throw fail(403, "NeedsScope", "the sign-in does not yet allow npm staging");
       const window = popup ? popup() : undefined;
       if (popup && !window) throw fail(0, "PopupBlocked", "the sign-in window was blocked");
       current = await ensureScopes([rpcScope(a)], { popup: window });
@@ -2049,9 +2054,9 @@ const _createNpmClient = function _createNpmClient(didAud,rpcScope,RPC_METHODS,U
     return got.body.token;
   };
   // One call of brain-x-npm: { ok, status, body }; status 0 when nothing answered.
-  const call = async (method, { params, json, blob } = {}) => {
+  const call = async (method, { params, json, blob, interactive = true } = {}) => {
     try {
-      const jwt = await serviceAuth(method);
+      const jwt = await serviceAuth(method, { interactive });
       const headers = { authorization: "Bearer " + jwt };
       const init = { method: RPC_METHODS[method] === "query" ? "GET" : "POST", headers };
       if (json !== undefined) { headers["content-type"] = "application/json"; init.body = JSON.stringify(json); }
@@ -2065,8 +2070,8 @@ const _createNpmClient = function _createNpmClient(didAud,rpcScope,RPC_METHODS,U
   return { aud, serviceAuth, call, session: () => current };
 }
 )};
-const _stageMessage = function _stageMessage(npmSay,formatSize){return(
-(answer, { name, version, size = 0, limit = 5242880, stagedToday = 0, stagesPerDay = 20, words = {} } = {}) => {
+const _stageMessage = function _stageMessage(npmSay,formatSize,npmLimits){return(
+(answer, { name, version, size = 0, limit = npmLimits.maxTarballBytes, stagedToday = 0, stagesPerDay = npmLimits.stagesPerDay, words = {} } = {}) => {
   const say = (k, v) => npmSay(k, v, words);
   const body = (answer && answer.body) || {}, status = answer ? answer.status : 0;
   const error = String(body.error || ""), message = String(body.message || "");
@@ -2148,7 +2153,8 @@ function npmStage(options = {}) {
     stageStates.set(id, s);
   }
   let preopened = null;
-  const popupWindow = () => preopened || globalThis.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1");
+  const openPopup = () => globalThis.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1");
+  const popupWindow = () => preopened || openPopup();
   const client = createNpmClient({ brain: brainUrl, fetch: fetchFn, session, xrpc: xrpcFn, ensureScopes: ensure, popup: popupWindow });
   const root = htl.html`<div class="npms">`;
   root.value = s.lastStage;
@@ -2176,16 +2182,18 @@ function npmStage(options = {}) {
     s.registry[name] = {};
     registryInfo(name, fetchFn).then((info) => { s.registry[name] = info; changed(); });
   };
-  const refreshStatus = async () => {
+  // On load the status read opens no window; a sign-in without the scope gets a button that asks for it.
+  const refreshStatus = async (interactive = false) => {
     if (!canStage) return;
     if (!session) { s.status = null; return changed(); }
-    const r = await client.call("com.lopecode.brain.npm.token.status");
+    const r = await client.call("com.lopecode.brain.npm.token.status", { interactive });
+    if (r.body && r.body.error === "PopupBlocked") s.preopen = true;
     s.status = r.ok ? r.body : { error: r.body, httpStatus: r.status };
     if (r.ok && !r.body.stored) s.account = "token";
     changed();
   };
   const withPopup = async (work) => {
-    if (s.preopen && session && session.authType === "oauth") preopened = globalThis.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1");
+    if (s.preopen && session && session.authType === "oauth") preopened = openPopup();
     s.preopen = false;
     try {
       return await work();
@@ -2262,6 +2270,8 @@ function npmStage(options = {}) {
     const st = s.status && !s.status.error ? s.status : null;
     const handle = session && (session.handle ? "@" + String(session.handle).replace(/^@/, "") : session.did);
     if (!session) return htl.html`<div class="npms-account"><div class="npms-row" style="align-items:center"><span class="npms-note">${say("signInPrompt")}</span>${login()}</div></div>`;
+    const askAgain = s.status && s.status.error && ["NeedsScope", "PopupBlocked"].includes(s.status.error.error);
+    if (askAgain) return htl.html`<div class="npms-account"><span class="npms-note">${say("signedInLine", { handle })} · ${say(s.status.error.error === "PopupBlocked" ? "popupBlocked" : "needsScope")}</span><div>${button(say("allowScope"), () => withPopup(() => refreshStatus(true)), { disabled: s.busy })}</div></div>`;
     if (!st) return htl.html`<div class="npms-account"><span class="npms-note">${say("signedInLine", { handle })}${s.status && s.status.error ? " · " + stageMessage({ status: s.status.httpStatus, body: s.status.error }, { name: s.name, words }).line : " · …"}</span></div>`;
     if (!st.stored || s.account === "token") {
       const input = htl.html`<input type=password autocomplete=off placeholder="npm_…">`;
@@ -2399,6 +2409,22 @@ const _test_tgz_is_a_ustar_npm_reads = async function _test_tgz_is_a_ustar_npm_r
   expect(entries[1].text).toBe("x".repeat(700));
   return "2 entries";
 };
+const _test_tgz_refuses_a_long_path = async function _test_tgz_refuses_a_long_path(expect,tgz){
+  const path = "package/" + "src/".repeat(25) + "index.js";
+  let message = null;
+  try { await tgz({ [path]: "x" }); } catch (e) { message = e.message; }
+  expect(message).toBe(path + " is longer than the 100 bytes a tar header holds");
+  return "refused " + path.length + " bytes";
+};
+const _test_widget_without_scope_opens_no_window_on_load = async function _test_widget_without_scope_opens_no_window_on_load(expect,npmStage,stubWorld,settled){
+  const w = stubWorld({});
+  const xrpc = async () => new Response(JSON.stringify({ error: "InvalidToken", message: "Missing required scope rpc" }), { status: 403 });
+  let asked = 0;
+  const el = npmStage({ id: "test-no-scope", pkg: { name: "@t/e", version: "1.0.0" }, exports: { K: 1 }, session: w.session, fetch: w.fetch, xrpc, ensureScopes: async () => { asked++; return w.session; } });
+  await settled(el, (e) => e.textContent.includes("Allow staging"));
+  expect([asked, el.textContent.includes("does not yet allow this notebook")]).toEqual([0, true]);
+  return "button, no window";
+};
 const _test_rpcScope = function _test_rpcScope(expect,rpcScope){
   expect(rpcScope("did:web:cloudbrain.social#brain")).toBe("rpc?lxm=com.lopecode.brain.npm.stage&lxm=com.lopecode.brain.npm.token.delete&lxm=com.lopecode.brain.npm.token.put&lxm=com.lopecode.brain.npm.token.status&aud=did:web:cloudbrain.social%23brain");
   return "ok";
@@ -2520,7 +2546,7 @@ export default function define(runtime, observer) {
   $def("npms_rpcScope", "rpcScope", ["RPC_METHODS"], _rpcScope);
   $def("npms_didAud", "didAud", [], _didAud);
   $def("npms_createNpmClient", "createNpmClient", ["didAud","rpcScope","RPC_METHODS","URLSearchParams"], _createNpmClient);
-  $def("npms_stageMessage", "stageMessage", ["npmSay","formatSize"], _stageMessage);
+  $def("npms_stageMessage", "stageMessage", ["npmSay","formatSize","npmLimits"], _stageMessage);
   $def("npms_registryInfo", "registryInfo", [], _registryInfo);
   $def("npms_stageStates", "stageStates", [], _stageStates);
   $def("npms_npmStyle", "npmStyle", [], _npmStyle);
@@ -2537,6 +2563,8 @@ export default function define(runtime, observer) {
   $def("npms_test_packageFiles_from_exports", "test_packageFiles_from_exports", ["expect","packageFiles"], _test_packageFiles_from_exports);
   $def("npms_test_packageFiles_given_files_win", "test_packageFiles_given_files_win", ["expect","packageFiles"], _test_packageFiles_given_files_win);
   $def("npms_test_tgz_is_a_ustar_npm_reads", "test_tgz_is_a_ustar_npm_reads", ["expect","tgz","untar"], _test_tgz_is_a_ustar_npm_reads);
+  $def("npms_test_tgz_refuses_a_long_path", "test_tgz_refuses_a_long_path", ["expect","tgz"], _test_tgz_refuses_a_long_path);
+  $def("npms_test_widget_without_scope_opens_no_window_on_load", "test_widget_without_scope_opens_no_window_on_load", ["expect","npmStage","stubWorld","settled"], _test_widget_without_scope_opens_no_window_on_load);
   $def("npms_test_rpcScope", "test_rpcScope", ["expect","rpcScope"], _test_rpcScope);
   $def("npms_test_stageMessage_lines", "test_stageMessage_lines", ["expect","stageMessage"], _test_stageMessage_lines);
   $def("npms_test_registryInfo_new_and_existing", "test_registryInfo_new_and_existing", ["expect","registryInfo"], _test_registryInfo_new_and_existing);
