@@ -21460,7 +21460,8 @@ const watchOn = (watched, watchAdd: Action<[${T}]>) => on(watched.${name}, watch
     const mname = `${LP}${ss_engineServices.sessionName("whole")}`, m = runtime.module(), states = latest().outside.stateCellsNamed(LP);
     // copy only the variables the session reads and their inputs, as built; @variable and invalidation are its own
     // With no ss_rejected the module is not one the tooling hosts, so no edit pass checks it.
-    const need = new Set(), walk = (n) => { const v = lp._scope.get(n); if (!v || need.has(n) || n === "@variable" || n === "invalidation") return; need.add(n); if (!(v._inputs.length === 1 && v._inputs[0]._module !== lp)) for (const i of v._inputs) walk(i._name); };
+    // An implicit variable (a builtin such as Generators) is not copied: this module resolves its own.
+    const need = new Set(), walk = (n) => { const v = lp._scope.get(n); if (!v || v._type !== 1 || need.has(n) || n === "@variable" || n === "invalidation") return; need.add(n); if (!(v._inputs.length === 1 && v._inputs[0]._module !== lp)) for (const i of v._inputs) walk(i._name); };
     for (const n of ["lintNow", "showLint", "lintOnEngine", "askLint", "storeLint"]) walk(n);
     for (const name of need) {
       const v = lp._scope.get(name);
@@ -21470,7 +21471,10 @@ const watchOn = (watched, watchAdd: Action<[${T}]>) => on(watched.${name}, watch
       else if (name === "ss_listen") m.define(name, [], () => (l, cell, inv, mod) => listen(l, cell, inv, mod === LP ? mname : mod));
       else if (name === "ss_out") m.define(name, [], () => Object.assign((...a) => out(...a), out, { cell: (f, cell, mode, mod) => out.cell(f, cell, mode, mod === LP ? mname : mod) }));
       else if (name.startsWith("ss_imp_")) m.define(name, [], () => wholeEngine);
-      else if (from) m.import(from._name, name, from._module);
+      // importAs may have made it: a second definition would make both fail
+      else if (m._scope.get(name)?._type === 1) continue;
+      // in the compiled shape, which module-map and cell-map attribute
+      else if (from) ss_engineServices.importAs(m, from._module, from._name, name);
       else m.variable().define(name, v._inputs.map((i) => i._name), v._definition);
     }
     ss_engineServices.sessions.set(mname, { m, states });
@@ -23352,10 +23356,11 @@ const _ssrealdup_0 = async function _test_ss_another_languages_cell_is_a_duplica
     return `W refused; j stays 5 and the edit stays ${dup} after a settle; with j deleted, the edit is j (1)`;
   } finally { K.dispose(); }
 };
-const _ssimportshape_0 = async function _test_ss_page_lived_imports_have_the_compiled_shape(ss_tests_on,ss_scratch,ss_language,ss_module,ss_runtimeModule,ss_moduleName) {
+const _ssimportshape_0 = async function _test_ss_page_lived_imports_have_the_compiled_shape(ss_tests_on,ss_scratch,ss_language,ss_module,ss_runtimeModule,ss_moduleName,ss_engineSessions) {
   ss_tests_on;
   // The modules the core keeps for the page's life import in the compiled shape: a "module <name>" variable, then the
-  // import cell. The exporter, module-map and cell-map attribute that shape. Here: the kernel's forwardEdit, lane 0's observers.
+  // import cell. The exporter, module-map and cell-map attribute that shape. Here: the kernel's forwardEdit, lane 0's observers,
+  // and every import of the whole-page lint session's module (a builtin it resolves itself, not copied).
   const K = ss_scratch();
   try {
     const m = await K.mod(["const one = () => 1;"]);
@@ -23371,8 +23376,17 @@ const _ssimportshape_0 = async function _test_ss_page_lived_imports_have_the_com
       }
     }
     if (!seen.has("forwardEdit") || !seen.has("showLint")) throw new Error(`no reader in another module of ${seen.has("forwardEdit") ? "showLint" : "forwardEdit"}`);
+    const whole = [...ss_engineSessions.sessions].find(([n]) => n.startsWith(`${ss_moduleName(lp)}~whole`))?.[1].m;
+    if (!whole) throw new Error("no whole-page lint session");
+    let n = 0;
+    for (const v of whole._scope.values()) {
+      const from = v._type === 1 && v._inputs.length === 1 && !String(v._name).startsWith("dynamic ") ? v._inputs[0]._module : whole;
+      if (from === whole) continue;
+      n++;
+      if (whole._scope.get(`module ${ss_moduleName(from)}`)?._value !== from) bad.push(`${v._name} of the whole-page session`);
+    }
     if (bad.length) throw new Error(`imported with no module variable: ${bad.join(", ")}`);
-    return `${[...seen].join(", ")}: each read through a module variable of its module`;
+    return `${[...seen].join(", ")} and ${n} imports of the whole-page session: each read through a module variable of its module`;
   } finally { K.dispose(); }
 };
 const _ssimportfollows_0 = async function _test_ss_import_as_follows_an_edit(ss_tests_on,ss_scratch,runtime,ss_engineServices) {
@@ -23576,7 +23590,7 @@ export default function define(runtime, observer) {
   $def("_ssplaceholder_0", "test_ss_placeholder_is_not_a_cell", ["ss_tests_on","ss_scratch"], _ssplaceholder_0);
   $def("_ssplaceholderview_0", "test_ss_placeholder_of_a_handle_is_not_a_cell", ["ss_tests_on","ss_scratch","ss_language"], _ssplaceholderview_0);
   $def("_ssrealdup_0", "test_ss_another_languages_cell_is_a_duplicate", ["ss_tests_on","ss_scratch","ss_language","soundscript"], _ssrealdup_0);
-  $def("_ssimportshape_0", "test_ss_page_lived_imports_have_the_compiled_shape", ["ss_tests_on","ss_scratch","ss_language","ss_module","ss_runtimeModule","ss_moduleName"], _ssimportshape_0);
+  $def("_ssimportshape_0", "test_ss_page_lived_imports_have_the_compiled_shape", ["ss_tests_on","ss_scratch","ss_language","ss_module","ss_runtimeModule","ss_moduleName","ss_engineSessions"], _ssimportshape_0);
   $def("_ssimportfollows_0", "test_ss_import_as_follows_an_edit", ["ss_tests_on","ss_scratch","runtime","ss_engineServices"], _ssimportfollows_0);
   $def("_sslistengap_0", "test_ss_listener_placed_by_its_cell_before_its_value_is_stored", ["ss_tests_on","ss_scratch","soundscript","ss_engineSessions","runtime"], _sslistengap_0);
   $def("_sslistenkeep_0", "test_ss_listener_place_follows_its_cell", ["ss_tests_on","ss_scratch","soundscript"], _sslistenkeep_0);
