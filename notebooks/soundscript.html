@@ -21634,6 +21634,12 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   const keyOf = ss_keyOf;
   const moduleOf = (variables, cell) => variables.find((v) => v?._module)?._module ?? cell?.module?.module;
   const family = (module, key) => (key.startsWith("type ") ? [soundscript.variableName(key)] : [soundscript.variableName(key), soundscript.handleName(key)]).map((n) => module?._scope?.get(n)).filter(isSs);
+  // a name read before it is defined has the Runtime's placeholder (_type 2), which a definition takes: not defined
+  // (a duplicate, _type 3, is); for apply's duplicate rules (prep, finish) and the imports it adds (importInputs)
+  const defined = (module, n) => !!module?._scope?.has(n) && module._scope.get(n)._type !== 2;
+  // a cell stored as "<name> (2)" because a cell in another language holds <name> keeps its rejected definition:
+  // compiled again it would take <name> (the module's check gives it no message) and break that cell
+  const heldByOther = (module, c) => soundscript.isDuplicateKey(c.key) && ((n) => !!n && defined(module, n) && !isSs(module._scope.get(n)))(soundscript.declaredName(c.text));
   const ownKey = (variables) => { const v = variables.find(isSs); return v ? keyOf(v._name) : null; };
   const sourceOf = (v) => soundscript.decompileVariable(String(v._definition));
 
@@ -21663,7 +21669,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     // an edit that takes the name of another cell is stored as "<name> (2)" and rejected
     const named = soundscript.declaredName(source);
     const takesCell = !!named && named !== oldKey && cells.some((c) => c.key === named);
-    const there0 = named && named !== oldKey ? module?._scope?.get(named) : null;
+    const there0 = named && named !== oldKey && defined(module, named) ? module._scope.get(named) : null;
     const takesOther = !takesCell && !!there0 && !isSs(there0) && !variables.includes(there0);
     let otherHint = null;
     if (takesOther) {
@@ -21684,7 +21690,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     const dups = [];
     let store = true;
     for (const n of C.defNames) {
-      const there = P.module?._scope?.get(n);
+      const there = defined(P.module, n) ? P.module._scope.get(n) : null;
       if (there && !own.has(there)) { store = false; dups.push({ line: 1, rule: "duplicate-cell", msg: `${n} is already defined in this module, so this edit is not stored` }); }
     }
     const problems = [...dups, ...C.problems];
@@ -21817,8 +21823,6 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   // the memo stamp when the worker was last sent definitions: an edit that leaves it keeps the worker's memo (ss_sent)
   ss_memoStamp.classify(ss_isSs);
   ss_sent.lint.memoAt = ss_memoStamp.memo();
-  // a name read before it was defined is an implicit variable (_type 2): the import replaces it
-  const defined = (module, i) => module._scope.has(i) && module._scope.get(i)._type !== 2;
   const importInputs = async (module, defs, tx) => {
     // a plain reader of a cell of another module reads it through an import of its own (soundscript importName)
     for (const i of new Set(defs.flatMap((d) => d.inputs))) {
@@ -22005,7 +22009,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     const ctx = W ? null : ss_context(r.texts, module, "apply on this thread");
     const plan = [];
     for (const [i, c] of ss_moduleCells(module).entries()) {
-      if (c.key === r.key || c.key === oldKey) continue;
+      if (c.key === r.key || c.key === oldKey || heldByOther(module, c)) continue;
       const defs = W ? W.plan[i] : soundscript.compileCell(c.text, tsx, ctx, c.key);
       const fam = family(module, c.key);
       if (!same(fam, defs)) plan.push({ defs, fam });
@@ -22030,6 +22034,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
         count(module, "readers", "checked");
         const cells = ss_moduleCells(m), rctx = ss_context(cells.map((c) => c.text), m), batches = [];
         for (const c of cells) {
+          if (heldByOther(m, c)) continue;
           const defs = soundscript.compileCell(c.text, tsx, rctx, c.key), fam = family(m, c.key);
           if (!same(fam, defs)) batches.push({ defs, old: new Set(fam), anchor: fam.at(-1) });
         }
@@ -22100,7 +22105,7 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     const ctx = W ? null : ss_context(cells.map((c) => c.text), module, "recompile on this thread");
     const batches = [];
     for (const [i, c] of cells.entries()) {
-      if (c.key === skip) continue;
+      if (c.key === skip || heldByOther(module, c)) continue;
       const defs = W ? W[i] : soundscript.compileCell(c.text, tsx, ctx, c.key);
       const fam = family(module, c.key);
       if (!same(fam, defs)) batches.push({ defs, old: new Set(fam), anchor: fam.at(-1) });
@@ -23205,6 +23210,60 @@ const _ssrenamelisten_0 = async function _test_ss_rename_ends_the_old_listener(s
     return "one listener on nums after the rename, the new run's";
   } finally { K.dispose(); }
 };
+const _ssplaceholder_0 = async function _test_ss_placeholder_is_not_a_cell(ss_tests_on,ss_scratch) {
+  ss_tests_on;
+  // A JavaScript cell that reads a name before it is defined makes the Runtime's placeholder (_type 2) for it. A cell
+  // of that name defined later is not a duplicate: it is stored under its own name and the reader reads it.
+  const K = ss_scratch({ bound: true });
+  try {
+    const m = await K.mod([], (x) => { x.variable().define("rY", ["Y"], (y) => y); x.variable().define("rX", ["X"], (v) => v); });
+    const ph = { Y: m._scope.get("Y"), X: m._scope.get("X") };
+    await K.apply(m, "const Y = () => 3;");
+    await K.apply(m, "const X = (): StateCell<number> => state(4);");
+    const own = (n) => m._scope.get(n) !== ph[n] && m._scope.get(n)?._type === 1;
+    const got = { Y: own("Y"), X: own("X"), rY: await m.value("rY").catch((e) => e.message), rX: await m.value("rX").catch((e) => e.message) };
+    if (!got.Y || !got.X || got.rY !== 3 || got.rX !== 4) throw new Error(JSON.stringify(got));
+    return "plain Y and state X over placeholders: stored as Y and X; their readers read 3 and 4";
+  } finally { K.dispose(); }
+};
+const _ssplaceholderview_0 = async function _test_ss_placeholder_of_a_handle_is_not_a_cell(ss_tests_on,ss_scratch,ss_language) {
+  ss_tests_on;
+  // Readers of viewof Z (and of V and viewof V) ahead of the state cell: it is stored. Each name is a new Variable
+  // with a pid, to which the Runtime moves the placeholder's readers.
+  const K = ss_scratch({ bound: true }), state = (n) => `const ${n} = (): StateCell<number> => state(5);`;
+  try {
+    const m = await K.mod([], (x) => { x.variable().define("rz", ["viewof Z"], (h) => h); x.variable().define("rv", ["viewof V", "V"], (h, v) => [h, v]); });
+    const ph = m._scope.get("viewof Z"), r = ss_language.check(state("Z"), [], { module: { module: m } });
+    if (!r.store) throw new Error(`Z not stored: ${JSON.stringify(r.problems.map((p) => p.msg))}`);
+    await K.apply(m, state("Z"));
+    await K.apply(m, state("V"));
+    const h = m._scope.get("viewof Z"), [hv, v] = await m.value("rv");
+    if (h === ph || !h.pid || m._scope.get("rz")._inputs[0] !== h || (await m.value("rz")) !== (await m.value("viewof Z"))) throw new Error(`viewof Z ${h === ph ? "is the placeholder" : "is new"}`);
+    if (hv !== (await m.value("viewof V")) || v !== 5) throw new Error(`rv read ${v}`);
+    return `Z stored; rz reads the new handle (pid ${h.pid}); rv reads V's handle and 5`;
+  } finally { K.dispose(); }
+};
+const _ssrealdup_0 = async function _test_ss_another_languages_cell_is_a_duplicate(ss_tests_on,ss_scratch,ss_language,soundscript) {
+  ss_tests_on;
+  // A defined (_type 1) JavaScript viewof W refuses the state cell W. An edit that takes a JavaScript j's name is stored
+  // as "j (2)", rejected, and stays so when the module is compiled again (settle), until j is deleted.
+  const K = ss_scratch({ bound: true });
+  try {
+    const m = await K.mod([], (x) => { x.variable().define("viewof W", [], () => 1); x.variable().define("j", [], () => 5); });
+    const r = ss_language.check("const W = (): StateCell<number> => state(0);", [], { module: { module: m } });
+    if (r.store || !r.problems.some((p) => p.msg === "viewof W is already defined in this module, so this edit is not stored")) throw new Error(`W: ${JSON.stringify(r.problems.map((p) => p.msg))}`);
+    await K.apply(m, "const j = () => 1;");
+    await ss_language.settle(m);
+    const dup = soundscript.variableName("j (2)"), j = await m.value("j").catch((e) => e.message);
+    if (j !== 5 || !m._scope.has(dup)) throw new Error(`after a settle j is ${JSON.stringify(j)}; ${dup} ${m._scope.has(dup) ? "kept" : "gone"}`);
+    // the JavaScript j deleted: the next compile gives the edit the name j, on its own Variable
+    const v = m._scope.get(dup);
+    m._scope.get("j").delete();
+    await ss_language.settle(m);
+    if (m._scope.get("j") !== v || (await m.value("j")) !== 1) throw new Error(`with j deleted: j is ${m._scope.get("j") === v ? "the edit's Variable" : "another"}`);
+    return `W refused; j stays 5 and the edit stays ${dup} after a settle; with j deleted, the edit is j (1)`;
+  } finally { K.dispose(); }
+};
 const _ss72_0 = function _ss_test_results(ss_tests_on,htl,tests) {
   ss_tests_on;
   // a long value (an error message) is cut to one line, so the state column stays in view
@@ -23329,6 +23388,9 @@ export default function define(runtime, observer) {
   $def("_ssrenamedup_0", "test_ss_rename_onto_a_name_in_use", ["ss_tests_on","ss_scratch"], _ssrenamedup_0);
   $def("_ssrenamestate_0", "test_ss_rename_state_cell", ["ss_tests_on","ss_scratch","soundscript"], _ssrenamestate_0);
   $def("_ssrenamelisten_0", "test_ss_rename_ends_the_old_listener", ["ss_tests_on","ss_scratch","soundscript"], _ssrenamelisten_0);
+  $def("_ssplaceholder_0", "test_ss_placeholder_is_not_a_cell", ["ss_tests_on","ss_scratch"], _ssplaceholder_0);
+  $def("_ssplaceholderview_0", "test_ss_placeholder_of_a_handle_is_not_a_cell", ["ss_tests_on","ss_scratch","ss_language"], _ssplaceholderview_0);
+  $def("_ssrealdup_0", "test_ss_another_languages_cell_is_a_duplicate", ["ss_tests_on","ss_scratch","ss_language","soundscript"], _ssrealdup_0);
   $def("_ss72_0", "ss_test_results", ["ss_tests_on","htl","tests"], _ss72_0);
   main.define("module @tomlarkworthy/runtime-sdk", [], async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk","@variable"], (_, v) => v.import("runtime", _));
@@ -26199,7 +26261,7 @@ const _ss6_0 = function _anonymous(md) {return (md`**S1.2** \`export\` before a 
 const _ss7_0 = function _anonymous(md) {return (md`**S1.3** The top level can also hold \`type\` and \`interface\` declarations and \`import type\`. They are not cells.`);};
 const _ss8_0 = function _anonymous(md) {return (md`**S1.4** Any other top-level statement is \`[module-level]\`. The exceptions are \`var\`, \`class\`, \`enum\` and \`namespace\`, which are \`[no-var]\`, \`[no-class]\`, \`[no-enum]\` and \`[no-namespace]\` (section 3).`);};
 const _ss9_0 = function _anonymous(md) {return (md`**S1.5** A top-level \`const\` or \`let\` that is not a function is \`[cell-not-function]\`. This includes a declaration with no initializer and a declaration that destructures.`);};
-const _ss10_0 = function _anonymous(md) {return (md`**S1.6** A name that more than one cell declares belongs to the first cell. Each later cell with that name is \`[duplicate-cell]\` ("a is already defined at line 1"). The checker reports the later cells as \`a (2)\`, \`a (3)\` and so on. The checker checks the first cell as usual, and a cell that takes the name reads the first cell. In a notebook module, an edit that gives a cell the name of another cell is stored as \`a (2)\` and does not run. The compiled variable of \`a (2)\` has the name \`$ss$2$a\`. A type declaration \`type X\` is the variable \`$ss$type$X\`. Thus each has a legal Observable JavaScript name.`);};
+const _ss10_0 = function _anonymous(md) {return (md`**S1.6** A name that more than one cell declares belongs to the first cell. Each later cell with that name is \`[duplicate-cell]\` ("a is already defined at line 1"). The checker reports the later cells as \`a (2)\`, \`a (3)\` and so on. The checker checks the first cell as usual, and a cell that takes the name reads the first cell. In a notebook module, an edit that gives a cell the name of another cell is stored as \`a (2)\` and does not run. When the other cell is in another language, \`a (2)\` stays so until that cell is deleted. A name that a cell in another language only reads, and no cell defines, is not the name of a cell. The compiled variable of \`a (2)\` has the name \`$ss$2$a\`. A type declaration \`type X\` is the variable \`$ss$type$X\`. Thus each has a legal Observable JavaScript name.`);};
 const _ss11_0 = function _anonymous(md) {return (md`**S1.7** A cell with the name of a shell cell is \`[duplicate-cell]\`. A shell cell is a cell that is not checked, which the checker gets together with the checked cells (section 9). A notebook module gives the checker no shell cells.`);};
 const _ss12_0 = function _anonymous(md) {return (md`**S1.8** One \`const\` or \`let\` statement can declare several cells: \`const a = () => 1, b = () => 2;\` is two cells.`);};
 const _ss13_0 = function _anonymous(md) {return (md`**S1.9** A cell that takes itself is \`[cycle]\`. A cell that takes a cell that takes it back, directly or through other cells, is also \`[cycle]\` ("dependency cycle a -> b -> a"). The checker rejects every cell on the cycle. Cells that read each other through imports between modules are \`[import-cycle]\` (S11.16).`);};
