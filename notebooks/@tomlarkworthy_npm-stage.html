@@ -1821,12 +1821,12 @@ viewof published = npmStage({
 })
 \`\`\`
 
-The widget packages what it is given and nothing more: \`package.json\` from \`pkg\`, and each entry of \`files\` at its path. Making those files, from cells, by bundling or from file attachments, is the work of the notebook that uses the widget. When \`files\` is a function, it is called on every press, so files made from live cells are current when they are staged.
+The widget packages what it is given and nothing more: \`package.json\` from \`pkg\`, and each entry of \`files\` at its path. Making those files, from cells, by bundling or from file attachments, is the work of the notebook that uses the widget. When \`files\` is a function, it is called each time the widget draws or builds, so keep it quick. Files made from live cells are then current when they are staged.
 
 | option | default | |
 |---|---|---|
 | \`pkg\` | | The manifest, written as \`package/package.json\` with the widget's version. \`name\` and \`version\` fill the widget's fields. |
-| \`files\` | | \`{ path: string or Uint8Array }\`, or a function that returns it. Each entry is written at \`package/<path>\`. A \`package.json\` entry is ignored; the manifest comes from \`pkg\`. |
+| \`files\` | | \`{ path: string, Uint8Array or ArrayBuffer }\`, or a function that returns it. Each entry is written at \`package/<path>\`. A \`package.json\` entry is ignored; the manifest comes from \`pkg\`. |
 | \`title\` | "Publish to npm" | The widget's heading. |
 | \`download\` | \`true\` | Show **Download .tgz**. |
 | \`stage\` | \`true\` | Show **Stage** and the sign-in. |
@@ -1974,12 +1974,16 @@ async function tgz(files, { mtime = Math.floor(Date.now() / 1000) } = {}) {
   return new Response(new Blob(blocks).stream().pipeThrough(new CompressionStream("gzip"))).blob();
 }
 )};
-const _packageFiles = function _packageFiles(){return(
+const _packageFiles = function _packageFiles(Uint8Array,ArrayBuffer){return(
 (options, version) => {
   // package.json from pkg at this version, then each given file under package/.
   const given = typeof (options && options.files) === "function" ? options.files() : (options && options.files) || {};
   const out = { "package/package.json": JSON.stringify({ ...((options && options.pkg) || {}), version }, null, 2) + "\n" };
-  for (const [path, data] of Object.entries(given)) if (path !== "package.json") out["package/" + path] = data;
+  for (const [path, data] of Object.entries(given)) {
+    if (path === "package.json") continue;
+    if (typeof data !== "string" && !(data instanceof Uint8Array) && !(data instanceof ArrayBuffer)) throw new Error(path + " must be a string, Uint8Array or ArrayBuffer");
+    out["package/" + path] = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+  }
   return out;
 }
 )};
@@ -2360,6 +2364,8 @@ const _test_packageFiles_writes_pkg_and_files = function _test_packageFiles_writ
   expect(Object.keys(files)).toEqual(["package/package.json", "package/index.js", "package/lib/a.wasm"]);
   expect(JSON.parse(files["package/package.json"])).toEqual({ name: "@me/k", version: "1.0.1", type: "module" });
   expect(files["package/lib/a.wasm"]).toBe(bytes);
+  expect(packageFiles({ files: { "b.bin": new Uint8Array([7]).buffer } }, "1.0.0")["package/b.bin"]).toEqual(new Uint8Array([7]));
+  expect(() => packageFiles({ files: { "c.txt": 5 } }, "1.0.0")).toThrow("c.txt must be a string, Uint8Array or ArrayBuffer");
   return "ok";
 };
 const _test_packageFiles_files_function_and_manifest_from_pkg = function _test_packageFiles_files_function_and_manifest_from_pkg(expect,packageFiles){
@@ -2369,10 +2375,10 @@ const _test_packageFiles_files_function_and_manifest_from_pkg = function _test_p
   return "ok";
 };
 const _test_tgz_is_a_ustar_npm_reads = async function _test_tgz_is_a_ustar_npm_reads(expect,tgz,untar){
-  const entries = await untar(await tgz({ "package/package.json": "{}\n", "package/index.js": "x".repeat(700) }, { mtime: 1765400000 }));
-  expect(entries.map((e) => [e.path, e.size, e.magic, e.checksumOk])).toEqual([["package/package.json", 3, "ustar", true], ["package/index.js", 700, "ustar", true]]);
+  const entries = await untar(await tgz({ "package/package.json": "{}\n", "package/index.js": "x".repeat(700), "package/a.bin": new Uint8Array(600) }, { mtime: 1765400000 }));
+  expect(entries.map((e) => [e.path, e.size, e.magic, e.checksumOk])).toEqual([["package/package.json", 3, "ustar", true], ["package/index.js", 700, "ustar", true], ["package/a.bin", 600, "ustar", true]]);
   expect(entries[1].text).toBe("x".repeat(700));
-  return "2 entries";
+  return "3 entries";
 };
 const _test_tgz_refuses_a_long_path = async function _test_tgz_refuses_a_long_path(expect,tgz){
   const path = "package/" + "src/".repeat(25) + "index.js";
@@ -2503,7 +2509,7 @@ export default function define(runtime, observer) {
   $def("npms_bump", "bump", [], _bump);
   $def("npms_formatSize", "formatSize", [], _formatSize);
   $def("npms_tgz", "tgz", ["Blob","Response","CompressionStream"], _tgz);
-  $def("npms_packageFiles", "packageFiles", [], _packageFiles);
+  $def("npms_packageFiles", "packageFiles", ["Uint8Array","ArrayBuffer"], _packageFiles);
   $def("npms_rpcScope", "rpcScope", ["RPC_METHODS"], _rpcScope);
   $def("npms_didAud", "didAud", [], _didAud);
   $def("npms_createNpmClient", "createNpmClient", ["didAud","rpcScope","RPC_METHODS","URLSearchParams"], _createNpmClient);
