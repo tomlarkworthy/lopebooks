@@ -908,8 +908,7 @@ H4sIAGWI82gAA+08/XfbOI6/969QdXlbuXHs2O112qRpm0ncndzko69J566X5BLFomNNZckryfnY1P/7
 <script id="@tomlarkworthy/lopepage-2" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1pg70e1 = function _lp2_doc_overview(md){return(
+>const _1pg70e1 = function _lp2_doc_overview(md){return(
 md`# Lopepage-2: Multi-notebook layout
 
 A layout engine for lopecode notebooks. It tiles modules into resizable splits and tabbed stacks, serialises the layout to the URL hash, and preserves scroll position across layout changes. It owns its DOM directly.
@@ -1068,6 +1067,8 @@ md`### Immortal panes
 
 \`lp2_paneRegistry\` is a \`Map\` from module name to a single scroll \`<div>\` that hosts that module's [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) render. \`lp2_getPane\` builds the pane on first request and returns the cached element thereafter. \`lp2_moduleByName\` resolves a module name to its runtime module via \`currentModules\` from [\`modules\`](https://observablehq.com/@tomlarkworthy/modules), an async generator that yields a cumulative module map as modules resolve.
 
+A file can also hold a module that nothing boots: it is not in the boot list and no booted module imports it. Opening a tab on one boots it from the source in the file (\`lp2_bootDormant\`) and adds it to the boot list, so a save keeps it. A name with no module in the file shows "no module … in this file".
+
 Invariants:
 
 - One pane element per module name, for the lifetime of the page.
@@ -1080,7 +1081,48 @@ name => lp2_watchedModules && lp2_watchedModules.get ? lp2_watchedModules.get(na
 const _j3eb9x = function _lp2_paneRegistry(){return(
 new Map()
 )};
-const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_moduleByName,visualizer,runtime,lp2_installAnchor){return(
+const _bdlp2f0 = function _lp2_fileModules(){return(
+// The modules whose source is in this file, booted or not. data-mime tells a module from text and
+// data attachments, and the id's shape tells it from a .js attachment ('@user/module/lib.js').
+() => [...document.querySelectorAll('script[data-mime="application/javascript"]')].map(s => s.id).filter(id => /^@[^/@]+\/[^/@]+$/.test(id))
+)};
+const _bdlp2m0 = function _lp2_bootDormant(runtime,lp2_fileModules,importShim)
+{
+  // A file can hold a module that nothing boots: not in bootconf's mains, not imported. modules()
+  // cannot see it, so its pane would wait for ever. The source is in the page; boot it on demand.
+  const booting = new Map();
+  // Promise<boolean>: booting it. null: no such module here. undefined: already on its way.
+  return moduleName => {
+    const conf = document.getElementById('bootconf.json');
+    if (!conf)
+      return undefined; // observablehq.com: no file to look in
+    if (booting.has(moduleName))
+      return booting.get(moduleName);
+    if (runtime.mains?.has(moduleName) || JSON.parse(conf.textContent).mains?.includes(moduleName))
+      return undefined;
+    for (const v of runtime._variables)
+      if (v._name === 'module ' + moduleName)
+        return undefined;
+    if (!lp2_fileModules().includes(moduleName))
+      return null;
+    const boot = importShim(`/${ moduleName }.js?v=4`).then(m => {
+      if (typeof m.default !== 'function')
+        throw new Error('not a notebook module');
+      const mod = runtime.module(m.default);
+      // a main is what modules() names and what a save keeps; the bootloader runs without being one
+      if (mod !== runtime.bootloader)
+        runtime.mains.set(moduleName, mod);
+      booting.delete(moduleName);
+      return true;
+    }).catch(e => {
+      console.warn('lopepage-2: could not load', moduleName, e);
+      return false;
+    });
+    booting.set(moduleName, boot);
+    return boot;
+  };
+};
+const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_moduleByName,lp2_bootDormant,visualizer,runtime,lp2_installAnchor){return(
 (moduleName, deepLinkCell) => {
     const applyDeepLink = entry => {
       if (deepLinkCell && !entry.transient && entry.deepLink !== deepLinkCell) {
@@ -1107,7 +1149,12 @@ const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_mod
       // Module not in the (incrementally-populated) map yet. Return a transient placeholder
       // WITHOUT caching, so a later render retries once the module resolves. Caching here would
       // freeze the pane on "not found" forever (panes are immortal).
-      el.textContent = 'loading ' + moduleName + '\u2026';
+      const dormant = lp2_bootDormant(moduleName);
+      el.textContent = dormant === null ? 'no module ' + moduleName + ' in this file' : 'loading ' + moduleName + '\u2026';
+      dormant?.then(ok => {
+        if (!ok)
+          el.textContent = 'could not load ' + moduleName;
+      });
       el.style.cssText += ';display:flex;align-items:center;justify-content:center;color:var(--theme-foreground-faint);font:12px var(--monospace,monospace)';
       return {
         el,
@@ -2140,6 +2187,9 @@ const _16ptruj = function _lp2_watchModules(lp2Model,currentModules,$0,Event)
   for (const [mod, info] of currentModules)
     if (info?.name)
       byName.set(info.name, info.module ?? mod);
+  // modules() names the running bootloader 'bootloader', not by its id in the file
+  if (byName.has('bootloader') && !byName.has('@tomlarkworthy/bootloader'))
+    byName.set('@tomlarkworthy/bootloader', byName.get('bootloader'));
   const next = new Map();
   for (const name of names) {
     const m = byName.get(name);
@@ -2535,16 +2585,19 @@ The \`+\` in the first tab bar opens and creates. \`lp2_add_module\` builds the 
 once; \`lp2_add_module_sync\` pushes the current module names in through a stable setter, so discovery
 finishing mid-typing does not tear down an open popover — the same arrangement as the import dialog.
 
-Typing filters the known modules under the input: exact match first, then prefix, then substring,
+Typing filters the known modules (the running ones and any other module in the file) under the input: exact match first, then prefix, then substring,
 capped at eight. A name that is not already a module is offered as a **Create** row at the end, so
 \`↵\` opens the best match and creates only when nothing matches (or when the create row is selected
 with \`↑↓\`). A bare name without a \`/\` is created under \`@user/\`. Both paths finish the same way,
 with \`navigate(linkTo({open: name}))\` — creating a module is opening one that did not exist yet.`
 )};
-const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,linkTo,location,invalidation)
+const _rrog68 = function _lp2_add_module(lp2_fileModules,createModule,runtime,realize,navigate,linkTo,location,invalidation)
 {
-  let names = [];
+  let running = [];
   // filled by lp2_add_module_sync
+  let names = [];
+  // running, and the ones only in the file: creating over one of those would lose its source on save
+  const known = () => names = [...new Set([...running, ...lp2_fileModules()])].sort();
   let results = [];
   let selected = 0;
   const button = document.createElement('button');
@@ -2717,6 +2770,7 @@ const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,l
     button.setAttribute('aria-expanded', 'true');
     input.value = '';
     resetBorder();
+    known();
     refresh();
     input.focus();
   };
@@ -2770,7 +2824,8 @@ const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,l
     close,
     // stable setter: discovery finishing must not rebuild an open popover
     setModules: next => {
-      names = next;
+      running = next;
+      known();
       if (popover.style.display !== 'none')
         refresh();
     }
@@ -3079,7 +3134,9 @@ export default function define(runtime, observer) {
   $def("_14hgn59", "lp2_doc_panes", ["md"], _14hgn59);  
   $def("_r14r4j", "lp2_moduleByName", ["lp2_watchedModules"], _r14r4j);  
   $def("_j3eb9x", "lp2_paneRegistry", [], _j3eb9x);  
-  $def("_193se86", "lp2_getPane", ["lp2_scrollToCell","lp2_paneRegistry","lp2_moduleByName","visualizer","runtime","lp2_installAnchor"], _193se86);  
+  $def("_bdlp2f0", "lp2_fileModules", [], _bdlp2f0);  
+  $def("_bdlp2m0", "lp2_bootDormant", ["runtime","lp2_fileModules","importShim"], _bdlp2m0);  
+  $def("_193se86", "lp2_getPane", ["lp2_scrollToCell","lp2_paneRegistry","lp2_moduleByName","lp2_bootDormant","visualizer","runtime","lp2_installAnchor"], _193se86);  
   $def("_88b5go", "lp2_doc_scroll", ["md"], _88b5go);  
   $def("_78h40x", "lp2_anchor", ["persistentId"], _78h40x);  
   $def("_d4xe91", "lp2_installAnchor", ["lp2_anchor","ResizeObserver"], _d4xe91);  
@@ -3117,10 +3174,11 @@ export default function define(runtime, observer) {
   $def("_1vx778a", "lp2_menu_defaults", ["viewof attachContextManu","lp2_registerMenuItem","disk_svg","downloadAnchor","forkAnchor","Event","invalidation"], _1vx778a);  
   $def("_1mz2n05", "lp2_menu_clear_history", ["lp2_registerMenuItem","lch_git","lch_fs","lch_config","invalidation"], _1mz2n05);  
   $def("_1add0doc", null, ["md"], _1add0doc);  
-  $def("_rrog68", "lp2_add_module", ["createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
+  $def("_rrog68", "lp2_add_module", ["lp2_fileModules","createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
   $def("_1add0syn", "lp2_add_module_sync", ["lp2_add_module","currentModules"], _1add0syn);  
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
+  main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("persistentId", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("persistentId", _));  
   main.define("createModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("createModule", _));  
@@ -3155,8 +3213,7 @@ export default function define(runtime, observer) {
   $def("_1c4imop", "lp2_import_drop", ["lp2_page","lp2_import_host","invalidation"], _1c4imop);  
   $def("_fobdz7", "lp2_reading_mode", ["attachContextManu"], _fobdz7);
   return main;
-}
-</script>
+}</script>
 
 <script id="@tomlarkworthy/editable-md" 
   type="text/plain"
@@ -37067,8 +37124,7 @@ PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9Im5vIj8+CjxzdmcK
 <script id="@tomlarkworthy/dataflow-templating" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _vnsmd3 = function _1(md){return(
+>const _vnsmd3 = function _1(md){return(
 md`# Dataflow Templating
 
 ## The missing generative abstraction for dataflow programming.
@@ -37551,6 +37607,14 @@ function makeBridge(originModule, name, uid) {
   let state = { v: -1, s: "pending" };
   let seq = 0;
 
+  // `dynamic ` prefix so the five existing corpus guards that test for it already exclude these.
+  const holderName = `dynamic bridge ${sanitize(name)} ${uid}`;
+  const pass = (x) => x;
+  // The holder is ours while it keeps our name and definition. A delete by another hand (variable.delete()
+  // redefines it as an unnamed noop, and the runtime still calls its observer with undefined) or a redefine
+  // makes it dead: it emits nothing more, so followers keep their last value.
+  const alive = () => holder._name === holderName && holder._definition === pass;
+
   const emit = (next) => {
     state = next;
     for (const w of waiters) w();
@@ -37561,14 +37625,13 @@ function makeBridge(originModule, name, uid) {
     .variable({
       pending() {},
       fulfilled(value) {
-        emit({ v: seq++, s: "ok", value });
+        if (alive()) emit({ v: seq++, s: "ok", value });
       },
       rejected(error) {
-        emit({ v: seq++, s: "err", error });
+        if (alive()) emit({ v: seq++, s: "err", error });
       }
     })
-    // `dynamic ` prefix so the five existing corpus guards that test for it already exclude these.
-    .define(`dynamic bridge ${sanitize(name)} ${uid}`, [name], (x) => x);
+    .define(holderName, [name], pass);
 
   const changed = () => new Promise((r) => waiters.add(r));
 
@@ -37588,9 +37651,11 @@ function makeBridge(originModule, name, uid) {
     name,
     follow,
     refs: 0,
+    alive,
     variable: holder,
     destroy() {
-      holder.delete();
+      // A holder another hand redefined is theirs now: leave it.
+      if (alive()) holder.delete();
       waiters.clear();
     }
   };
@@ -37614,7 +37679,8 @@ function instantiateDataflowFactory(Runtime, options = {}) {
     let byName = bridges.get(originModule);
     if (!byName) bridges.set(originModule, (byName = new Map()));
     let bridge = byName.get(name);
-    if (!bridge) byName.set(name, (bridge = makeBridge(originModule, name, nextUid())));
+    // A bridge whose holder is gone is left to the instances that hold it; a new one reads the origin again.
+    if (!bridge || !bridge.alive()) byName.set(name, (bridge = makeBridge(originModule, name, nextUid())));
     bridge.refs++;
     return bridge;
   }
@@ -37622,7 +37688,7 @@ function instantiateDataflowFactory(Runtime, options = {}) {
   function release(originModule, bridge) {
     if (--bridge.refs > 0) return;
     const byName = bridges.get(originModule);
-    if (byName) byName.delete(bridge.name);
+    if (byName && byName.get(bridge.name) === bridge) byName.delete(bridge.name);
     bridge.destroy();
   }
 
@@ -41143,8 +41209,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/exporter-3" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1noor04 = function _1(md){return(
+>const _1noor04 = function _1(md){return(
 md`# Exporter 3
 
 ## [video explainer for exporter 2](https://www.youtube.com/watch?v=wx93r1pY_6Y)
@@ -43131,59 +43196,86 @@ const _1omzjc4 = function _streamingModuleOrder(){return(
     ];
   }
 )};
-const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,module_specs,lopemodule,streamingModuleOrder,lopebook,bootconfPrerenderLine){return(
-(async () => {
-  const cssBlocks = task.options.style
+const _111n4kn = function _book(task,module_specs,bundle){return(
+bundle({ mains: task.mains, specs: module_specs, options: task.options })
+)};
+const _lcbt1 = async function _test_bundle_needs_no_runtime(bundle,expect)
+{
+  // specs alone, no live runtime and no fetch: what the lope CLI does with an unbundled directory
+  const specs = new Map([["@a/m", { url: "@a/m", source: "x", fileAttachments: new Map([["f.txt", { bytes: Uint8Array.from([104, 105]), mime: "text/plain" }]]) }]]);
+  const html = await bundle({ mains: new Map([["@a/m", {}]]), specs, options: { style: [], title: "t" }, bootloaderSource: "export default 1" });
+  expect(html).toContain("aGk=");
+  expect(html.indexOf('id="@a/m/f.txt"') < html.indexOf('id="@a/m" ')).toBe(true);
+  expect(html.indexOf('id="bootconf.json"') < html.indexOf('id="@a/m" ')).toBe(true);
+  expect(html.indexOf('id="streaming_sentinel"') > html.indexOf('id="@a/m" ')).toBe(true);
+  return 'ok';
+};
+const _lcbt2 = async function _test_lopemodule_bytes_match_fetch(lopemodule,expect)
+{
+  const viaUrl = await lopemodule({ url: "@a/m", source: "x", fileAttachments: new Map([["f.txt", "data:text/plain;base64,aGk="]]) });
+  const viaBytes = await lopemodule({ url: "@a/m", source: "x", fileAttachments: new Map([["f.txt", { bytes: Uint8Array.from([104, 105]), mime: "text/plain" }]]) });
+  // data-mime comes from the fetch's content-type, which a test DOM may leave null; compare the rest
+  const noMime = html => html.replace(/data-mime="[^"]*"/, 'data-mime=""');
+  expect(noMime(viaBytes)).toBe(noMime(viaUrl));
+  expect(viaBytes).toContain('data-mime="text/plain"');
+  return 'ok';
+};
+const _lcbndl = function _bundle(inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,lopemodule,streamingModuleOrder,lopebook,bootconfPrerenderLine){return(
+// The page for a set of module specs, with no live runtime: book calls it with specs read from the
+// runtime, the lope CLI with specs read from an unbundled directory. system and bootloaderSource
+// default to this notebook's copies and to a fetch, as book always did.
+async ({ mains, specs, options, system, bootloaderSource }) => {
+  const cssBlocks = options.style
     .map(([url, content]) => inlineModule(url, content, { mime: "text/css" }))
     .join("\n");
-  const cssUrls = task.options.style.map(([url]) => url);
-  const systemBlocks = [
-    inlineGzipModule("es-module-shims@2.6.2", es_module_shims),
-    inlineGzipModule("@observablehq/runtime@6.0.0", runtime_gz),
-    inlineGzipModule("@observablehq/inspector@5.0.1", inspector_gz)
-  ].join("\n");
+  const cssUrls = options.style.map(([url]) => url);
+  const systemBlocks = (system ?? [
+    ["es-module-shims@2.6.2", es_module_shims],
+    ["@observablehq/runtime@6.0.0", runtime_gz],
+    ["@observablehq/inspector@5.0.1", inspector_gz]
+  ]).map(([id, gz]) => inlineGzipModule(id, gz)).join("\n");
   // Render every block first (same total work — they already all rendered in parallel), so the
   // order can be decided on the emitted byte size rather than an estimate.
   const blockByName = new Map(
     await Promise.all(
-      [...module_specs.keys()].map(async (name) => [
+      [...specs.keys()].map(async (name) => [
         name,
-        await lopemodule(module_specs.get(name))
+        await lopemodule(specs.get(name))
       ])
     )
   );
   const orderedNames = streamingModuleOrder(
-    [...task.mains.keys()],
-    module_specs,
+    [...mains.keys()],
+    specs,
     blockByName
   );
   const userBlocks = orderedNames.map((name) => blockByName.get(name)).join("");
-  const bootloader = task.options.bootloader || "@tomlarkworthy/bootloader";
+  const bootloader = options.bootloader || "@tomlarkworthy/bootloader";
   const tickLine =
-    task.options.tick != null
-      ? `,\n  "tick": ${JSON.stringify(task.options.tick)}`
+    options.tick != null
+      ? `,\n  "tick": ${JSON.stringify(options.tick)}`
       : "";
   const tickDelayLine =
-    task.options.tickDelayMs != null
-      ? `,\n  "tickDelayMs": ${JSON.stringify(task.options.tickDelayMs)}`
+    options.tickDelayMs != null
+      ? `,\n  "tickDelayMs": ${JSON.stringify(options.tickDelayMs)}`
       : "";
-  const prerenderLine = bootconfPrerenderLine(task.options.prerender);
+  const prerenderLine = bootconfPrerenderLine(options.prerender);
   const bootconfBlock =
     `<script id="bootconf.json"
         type="text/plain"
         data-mime="application/json"
 >
 {
-  "mains": ${JSON.stringify([...task.mains.keys()])},
-  "hash": "${task.options.hash || ""}",
-  "headless": ${!!task.options
+  "mains": ${JSON.stringify([...mains.keys()])},
+  "hash": "${options.hash || ""}",
+  "headless": ${!!options
     .headless}${tickLine}${tickDelayLine}${prerenderLine}
 }
 </scr` + `ipt><!--/-->`;
   // Prerender: bake the live lopepage-2 chrome+content into <body> so the page shows
   // (styled, no JS) before boot, then a MutationObserver removes it once the real
   // #lopepage-2 mounts. Snapshot captured in exportToHTML (browser side).
-  const themeCss = (task.options.style || [])
+  const themeCss = (options.style || [])
     .map(([, content]) => content)
     .join("\n");
   // Prerender: the snapshot ships as ordinary light DOM so anything that reads the HTML
@@ -43198,13 +43290,13 @@ const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shi
   // stays in flow and scrolls like a normal document instead of being clipped to one
   // screenful by a fixed, overflow:hidden host.
   const prerenderBlock =
-    task.options.prerender && task.options.prerenderHTML
+    options.prerender && options.prerenderHTML
       ? [
           `<style id="lope-prerender-style">
 ${themeCss}
 #lope-prerender.lope-prerender-overlay { position: fixed; inset: 0; z-index: 2147483000; overflow: hidden; background: var(--theme-background, #fff); }
 </style>`,
-          `<div id="lope-prerender"><style>\n${themeCss}\n</style>${task.options.prerenderHTML}</div>`,
+          `<div id="lope-prerender"><style>\n${themeCss}\n</style>${options.prerenderHTML}</div>`,
           `<script id="lope-prerender-cleanup">
 (function () {
   var pr = document.getElementById('lope-prerender');
@@ -43232,13 +43324,14 @@ ${themeCss}
       : "";
   // A bootloader that is also a main is already in userBlocks, and that copy wins (it is
   // emitted first, so contentSync resolves to it). Emitting this one too just duplicates the id.
-  const bootloaderBlock = task.mains.has(bootloader)
+  const bootloaderBlock = mains.has(bootloader)
     ? ""
     : inlineModule(
         bootloader,
-        await (
-          await fetch(`https://api.observablehq.com/${bootloader}.js?v=4`)
-        ).text()
+        bootloaderSource ??
+          await (
+            await fetch(`https://api.observablehq.com/${bootloader}.js?v=4`)
+          ).text()
       );
   const blocks = [
     "<!-- CSS -->",
@@ -43262,15 +43355,15 @@ body .inputs-3a86ea-table thead th {
     bootloader,
     bodyPrepend: prerenderBlock,
     title:
-      task.options.title ||
+      options.title ||
       (typeof document !== "undefined" && document.title) ||
       "Lopecode notebook",
-    description: task.options.description,
-    image: task.options.image,
-    metas: task.options.metas,
-    head: task.options.head
+    description: options.description,
+    image: options.image,
+    metas: options.metas,
+    head: options.head
   });
-})()
+}
 )};
 const _tztkf6 = function _48(Inputs,module_specs){return(
 Inputs.table([...module_specs.entries().map(([name, spec]) => ({
@@ -44678,6 +44771,16 @@ async module => {
     }
     const moduleId = module.url.replace(/^(d\/[a-f0-9]{16})@\d+$/, '$1');
     const files = module.fileAttachments ? await Promise.all([...module.fileAttachments.entries()].map(async ([name, attachment]) => {
+      if (attachment?.bytes) {
+        // bytes given directly (the lope CLI): no fetch, no DOM
+        return `<script id="${ moduleId }/${ encodeURIComponent(name) }" 
+  type="text/plain"
+  data-encoding="base64"
+  data-mime="${ attachment.mime }"
+>
+${ await arrayBufferToBase64(attachment.bytes) }
+</scr\ipt><!--/-->`;
+      }
       const url = attachment.url || attachment;
       const file_url = `${ moduleId }/${ encodeURIComponent(name) }`;
       // Get from local when possible
@@ -45172,7 +45275,10 @@ export default function define(runtime, observer) {
   $def("_kxkh98", "module_specs", ["task","included_modules","TRACE_MODULE","task_runtime","isModuleVar","isDynamicVar","getFileAttachments","main","generate_module_source","moduleNames"], _kxkh98);  
   $def("_1r3eg9r", "findImports", [], _1r3eg9r);  
   $def("_1omzjc4", "streamingModuleOrder", [], _1omzjc4);  
-  $def("_111n4kn", "book", ["task","inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","module_specs","lopemodule","streamingModuleOrder","lopebook","bootconfPrerenderLine"], _111n4kn);  
+  $def("_111n4kn", "book", ["task","module_specs","bundle"], _111n4kn);  
+  $def("_lcbt1", "test_bundle_needs_no_runtime", ["bundle","expect"], _lcbt1);  
+  $def("_lcbt2", "test_lopemodule_bytes_match_fetch", ["lopemodule","expect"], _lcbt2);  
+  $def("_lcbndl", "bundle", ["inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","lopemodule","streamingModuleOrder","lopebook","bootconfPrerenderLine"], _lcbndl);  
   $def("_tztkf6", null, ["Inputs","module_specs"], _tztkf6);  
   $def("_1razd4c", null, ["md"], _1razd4c);  
   $def("_avn3ei", "report", ["DOMParser","book"], _avn3ei);  
@@ -47976,8 +48082,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/local-change-history" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1f8tza = function _1(md){return(
+>const _1f8tza = function _1(md){return(
 md`# Local Change History
 
 `
@@ -48100,18 +48205,17 @@ Changes are saved to a IndexDB filesystem (lightning-fs) in a git repository (is
 
 Layout
  - one IndexDB filesystem (lopecode_history)
- - one repository per _notebook_
- - one branch per host \`url\` (e.g. a blob:// in the case of tab forks)
+ - one repository per page address (\`/drafts/<address>\`), holding one branch of the same name
  - one subdirectory per module
  - one file per variable, contents is the \`_definition\`
 
-So, everytime you fork a notebook into a new tab, you create a new host url (branch) and a new history branch.
+A copy at another address starts with an empty history. Histories once stored per notebook title are moved to the address on load.
 
 ~~~
-lopecode-js
-   - repo: notebook1
-      branch: blob://984i4opipoi
-        dir: /modules/<module>
+lopecode_history
+   - repo: /drafts/https___example_com_r_notebook1
+      branch: https___example_com_r_notebook1
+        dir: /<module>
                 - <pid>.js:  (cell definition)
                 - <pid>.json (cell metadata: name and inputs)
   
@@ -48124,7 +48228,7 @@ Git is quite slow to lookup file changes within a commit, so each commit message
 
 We avoid "checkouts" and other staging concepts because the filesystem is shared across tabs and can therefore clash. 
 
-Two tabs will work on different branches, but they share a IndexDB filesystem, therefore each other's histories are visible.
+Pages of one origin share a IndexDB filesystem, therefore each other's histories are visible.
 `
 )};
 const _j5krmo = function _9(md){return(
@@ -48388,7 +48492,8 @@ new Map()
 )};
 const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
 async function replayGitEntries(gitEntries, {
-  defaultModule = 'main'
+  defaultModule = 'main',
+  target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
@@ -48398,7 +48503,7 @@ async function replayGitEntries(gitEntries, {
         moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
-    const existing = getVariableByPersistentId(pid, runtime) ?? replay_pid_map.get(pid) ?? null;
+    const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
     if (existing)
       return {
         variable: existing,
@@ -48414,6 +48519,7 @@ async function replayGitEntries(gitEntries, {
         reason: 'module not found'
       };
     const v = mod.variable();
+    v.pid = pid; // or its next edit is recorded as another cell
     replay_pid_map.set(pid, v);
     return {
       variable: v,
@@ -48445,7 +48551,7 @@ async function replayGitEntries(gitEntries, {
       continue;
     }
     if (op === 'del') {
-      const v = getVariableByPersistentId(pid, runtime) ?? replay_pid_map.get(pid) ?? null;
+      const v = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
       if (v) {
         try {
           v.delete?.();
@@ -48478,6 +48584,29 @@ async function replayGitEntries(gitEntries, {
       }
       continue;
     }
+    let mat;
+    try {
+      mat = await e.materialize();
+    } catch (err) {
+      results.push({
+        ok: false,
+        pid,
+        op,
+        reason: 'materialize failed: ' + String(err?.message ?? err),
+        module: moduleName
+      });
+      continue;
+    }
+    if (mat._name === 'FileAttachment' && mat._definition === '() => FileAttachment') {
+      results.push({
+        ok: true,
+        pid,
+        op,
+        action: 'skip',
+        reason: 'a builtin, recorded before 2026-12-12'
+      });
+      continue;
+    }
     const {
       variable,
       created,
@@ -48493,22 +48622,9 @@ async function replayGitEntries(gitEntries, {
       });
       continue;
     }
-    let mat;
-    try {
-      mat = await e.materialize();
-    } catch (err) {
-      results.push({
-        ok: false,
-        pid,
-        op,
-        reason: 'materialize failed: ' + String(err?.message ?? err),
-        module: moduleName
-      });
-      continue;
-    }
     let defRaw = null;
     try {
-      defRaw = (await realize([historyUtils.replayable(mat)], runtime))[0] ?? null;
+      defRaw = (await realize([historyUtils.replayable(mat)], target))[0] ?? null;
     } catch {
       defRaw = null;
     }
@@ -48531,7 +48647,7 @@ async function replayGitEntries(gitEntries, {
       pid
     };
     const def = tag(defRaw, prov);
-    const name = ((typeof mat?._name === 'string' && mat._name.length) ? mat._name : null) ?? pid;
+    const name = historyUtils.nameOf(mat, pid);
     const inputs = Array.isArray(mat?._inputs) ? mat._inputs : [];
     try {
       variable.define(name, inputs, def);
@@ -48742,7 +48858,7 @@ const _uyuv0r = function _ensure_repo(known_repos,ensure_dir,git,fs)
     known_repos.add(repo);
   };
 };
-const _1d8rexx = function _ensure_branch(ensure_repo,listBranches,git,fs){return(
+const _1d8rexx = function _ensure_branch(ensure_repo,listBranches){return(
 async ({repo, branch, create = true} = {}) => {
   if (!repo)
     throw new Error('ensure_branch: repo is required');
@@ -48753,25 +48869,9 @@ async ({repo, branch, create = true} = {}) => {
     defaultBranch: branch
   });
   const branches = await listBranches({ repo });
-  const hasBranch = branches.includes(branch);
-  if (!hasBranch && create) {
-    try {
-      await git.branch({
-        fs,
-        dir: repo,
-        ref: 'refs/heads/' + branch,
-        checkout: false
-      });
-    } catch (err) {
-      if (err.toString().includes('it already exists'))
-        return true;
-      throw err;
-    }
-    return true;
-  }
-  if (!hasBranch)
-    return false;
-  return true;
+  // a missing branch is left for the first commit to create: git.branch would start it from HEAD,
+  // which is another page's history, or the history that was just cleared
+  return create || branches.includes(branch);
 }
 )};
 const _nind58 = async function _git_repo_layout(config,fs)
@@ -49226,7 +49326,7 @@ const _1hhkam2 = function _revertVariables(getVariableByPersistentId,runtime,his
         });
         continue;
       }
-      const name = ((typeof prev._name === 'string' && prev._name.length) ? prev._name : null) ?? ((typeof variable._name === 'string' && variable._name.length) ? variable._name : null) ?? pid;
+      const name = historyUtils.nameOf(prev, pid);
       try {
         variable.define(name, Array.isArray(prev._inputs) ? prev._inputs : [], def);
         out.push({
@@ -49263,15 +49363,210 @@ const _41vg0h = function _rewindToTime(history,applyHistoryState)
 const _1rfq6xd = function _52(md){return(
 md`## State`
 )};
-const _lh9ssh = async function _config(notebook_title,ensure_branch)
+const _lh9ssh = async function _config(ensure_branch,adoptLegacyDrafts)
 {
   const url = new URL(document.baseURI);
+  const address = (url.origin + url.pathname).replace(/[.:/]/g, '_');
+  // keyed by address only: notebook_title follows module load order, so it can differ between loads.
+  // Two segments, because parseGitPath reads the module from the third.
   const config = {
-    repo: '/' + notebook_title,
-    branch: (url.origin + url.pathname).replace(/[.:/]/g, '_')
+    repo: '/drafts/' + address,
+    branch: address
   };
   await ensure_branch(config);
+  try {
+    await adoptLegacyDrafts(config);
+  } catch (err) {
+    console.warn('[local-change-history] older drafts were not moved; they are kept and retried on the next load', err);
+  }
   return config;
+};
+const _lchadp = function _adoptLegacyDrafts(fs,git,ensure_repo){return(
+async function adoptLegacyDrafts({repo, branch, root = ''} = {}) {
+  // history was once kept in /<notebook title>, one branch per address: join this address's branches into repo
+  const dirs = async path => {
+    const out = [];
+    for (const name of await fs.readdir(path || '/').catch(() => [])) {
+      const child = `${ path }/${ name }`;
+      const stat = await fs.stat(child).catch(() => null);
+      if (stat?.type === 'dir' && name !== '.git')
+        out.push(child);
+    }
+    return out;
+  };
+  const run = async () => {
+    const home = repo.slice(0, repo.lastIndexOf('/') + 1);
+    const top = await dirs(root);
+    const candidates = [...top, ...(await Promise.all(top.map(dirs))).flat()].filter(dir => !repo.startsWith(dir + '/') && !dir.startsWith(home));
+    const ref = `refs/heads/${ branch }`;
+    const legacy = [];
+    for (const dir of candidates) {
+      const oid = await git.resolveRef({ fs, dir, ref }).catch(() => null);
+      if (oid)
+        legacy.push({ dir, oid });
+    }
+    if (!legacy.length)
+      return { adopted: 0 };
+    await ensure_repo({ repo, defaultBranch: branch });
+    const copied = new Set();
+    for (const {dir, oid} of legacy) {
+      let level = [oid];
+      while (level.length) {
+        const todo = [...new Set(level)].filter(o => !copied.has(o));
+        todo.forEach(o => copied.add(o));
+        level = (await Promise.all(todo.map(async o => {
+          const {type, object} = await git.readObject({ fs, dir, oid: o, format: 'content' });
+          await git.writeObject({ fs, dir: repo, type, object, format: 'content' });
+          if (type === 'commit') {
+            const {commit} = await git.readCommit({ fs, dir, oid: o });
+            return [commit.tree, ...commit.parent];
+          }
+          if (type === 'tree')
+            return (await git.readTree({ fs, dir, oid: o })).tree.map(e => e.oid);
+          return [];
+        }))).flat();
+      }
+    }
+    const current = await git.resolveRef({ fs, dir: repo, ref }).catch(() => null);
+    const tips = [...new Set([current, ...legacy.map(l => l.oid)].filter(Boolean))];
+    let head = tips[0];
+    if (tips.length > 1) {
+      const commits = await Promise.all(tips.map(oid => git.readCommit({ fs, dir: repo, oid })));
+      commits.sort((a, b) => a.commit.committer.timestamp - b.commit.committer.timestamp);
+      // every tip's files, or commit_changes would not record the deletion of a cell it cannot find here
+      const union = async (older, newer) => {
+        if (older === newer)
+          return older;
+        const read = async oid => (await git.readTree({ fs, dir: repo, oid })).tree;
+        const entries = new Map((await read(older)).map(e => [e.path, e]));
+        for (const e of await read(newer)) {
+          const was = entries.get(e.path);
+          entries.set(e.path, was?.type === 'tree' && e.type === 'tree' ? { ...e, oid: await union(was.oid, e.oid) } : e);
+        }
+        const tree = [...entries.values()].sort((a, b) => a.path < b.path ? -1 : 1);
+        return git.writeTree({ fs, dir: repo, tree });
+      };
+      let tree = commits[0].commit.tree;
+      for (const c of commits.slice(1))
+        tree = await union(tree, c.commit.tree);
+      const author = {
+        name: '-',
+        email: '-',
+        timestamp: Math.floor(Date.now() / 1000),
+        timezoneOffset: new Date().getTimezoneOffset()
+      };
+      head = await git.writeCommit({
+        fs,
+        dir: repo,
+        commit: {
+          tree,
+          parent: tips,
+          author,
+          committer: author,
+          message: JSON.stringify({ new: [], upd: [], del: [] })
+        }
+      });
+    }
+    await git.writeRef({ fs, dir: repo, ref, value: head, force: true });
+    await fs.flush();
+    // removed only once the copy is stored, or "Clear local history" would be undone by the next load
+    for (const {dir} of legacy)
+      await git.deleteRef({ fs, dir, ref });
+    return { adopted: legacy.length, commits: (await git.log({ fs, dir: repo, ref })).length };
+  };
+  return navigator.locks ? navigator.locks.request(`lopecode_history:${ repo }`, run) : run();
+}
+)};
+const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEntry,replayGitEntries,runtime)
+{
+  // a runtime of its own: a cell made and deleted in the page's would be recorded in the reader's drafts
+  const target = new runtime.constructor(), v = target.module().variable();
+  const pid = '_t' + Math.random().toString(36).slice(2);
+  v.define(null, [], () => 'before').pid = pid;
+  const entry = _name => Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/none' }),
+    { __loaded: { _name, _inputs: [], _definition: "() => 'after'" } });
+  try {
+    for (const name of [null, pid]) { // as recorded now, and as recorded by an earlier replay
+      const [result] = await replayGitEntries([entry(name)], { target });
+      if (!result.ok || v._definition() !== 'after')
+        throw new Error('not replayed: ' + JSON.stringify(result));
+      if (v._name !== null)
+        throw new Error(`recorded as ${ name }, came back named ${ v._name }`);
+    }
+  } finally {
+    target.dispose();
+  }
+  return 'unnamed';
+};
+const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
+{
+  const target = new runtime.constructor(), v = target.module().variable();
+  const pid = '_t' + Math.random().toString(36).slice(2);
+  v.define('kept', [], () => 'before').pid = pid;
+  const entry = (pid, load) => Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/none' }), { __load: load });
+  try {
+    const results = await replayGitEntries([
+      entry('_builtin', async () => ({ _name: 'FileAttachment', _inputs: [], _definition: '() => FileAttachment' })),
+      entry('_unreadable', async () => { throw new Error('disk'); }),
+      entry(pid, async () => ({ _name: 'kept', _inputs: [], _definition: "() => 'after'" }))
+    ], { target });
+    const got = results.map(r => r.ok ? r.action : r.reason).join(', ');
+    if (got !== 'skip, materialize failed: disk, define' || v._definition() !== 'after')
+      throw new Error('got: ' + got);
+  } finally {
+    target.dispose();
+  }
+  return 'ok';
+};
+const _lchtbi = function _test_isBuiltin_tells_a_builtin_from_a_cell(historyUtils,runtime)
+{
+  const target = new runtime.constructor(), m = target.module();
+  m.builtin('FileAttachment', () => 'file');
+  const reader = m.variable().define('reader', ['FileAttachment'], f => f);
+  try {
+    if (!historyUtils.isBuiltin(m._scope.get('FileAttachment')) || historyUtils.isBuiltin(reader))
+      throw new Error('the builtin was not told from the cell that reads it');
+  } finally {
+    target.dispose();
+  }
+  return 'ok';
+};
+const _lchtst = async function _test_adoptLegacyDrafts(adoptLegacyDrafts,commit_changes,listCommits,git,fs)
+{
+  const root = '/lch_test_' + Math.random().toString(36).slice(2), branch = 'page', repo = `${ root }/drafts/page`;
+  const legacy = [`${ root }/@a/one`, `${ root }/@a/two`];
+  const change = (pid, _definition, op = 'upd') => ({ op, module: '@a/one', pid, _name: pid, _inputs: [], _definition });
+  const remove = async path => {
+    if ((await fs.stat(path)).type !== 'dir')
+      return fs.unlink(path);
+    for (const name of await fs.readdir(path))
+      await remove(`${ path }/${ name }`);
+    await fs.rmdir(path);
+  };
+  try {
+    await commit_changes({ repo: legacy[0], branch, change: change('_x', '() => 1') });
+    await commit_changes({ repo: legacy[1], branch, change: change('_y', '() => 2') });
+    await commit_changes({ repo: legacy[0], branch: 'other-page', change: change('_z', '() => 3') });
+    const first = await adoptLegacyDrafts({ repo, branch, root });
+    const text = (await listCommits({ repo, branch })).map(c => c.commit.message).join('\n');
+    if (first.adopted !== 2 || !text.includes('/_x.js') || !text.includes('/_y.js'))
+      throw new Error('both drafts should be joined: ' + JSON.stringify(first));
+    if (text.includes('/_z.js'))
+      throw new Error('another page\'s draft was taken');
+    for (const pid of ['_x', '_y']) {
+      const {summary} = await commit_changes({ repo, branch, change: change(pid, '', 'del') });
+      if (!summary.del.some(p => p.endsWith(`/${ pid }.js`)))
+        throw new Error('deleting a joined cell should be recorded: ' + pid);
+    }
+    const again = await adoptLegacyDrafts({ repo, branch, root });
+    await git.deleteRef({ fs, dir: repo, ref: `refs/heads/${ branch }` });
+    const cleared = await adoptLegacyDrafts({ repo, branch, root });
+    if (again.adopted !== 0 || cleared.adopted !== 0)
+      throw new Error('a moved draft should not come back');
+  } finally {
+    await remove(root);
+  }
+  return 'two old drafts joined, deletions recorded, another page\'s left alone, nothing returns after a clear';
 };
 const _qu2y2k = function _historyUtils(){return(
 {
@@ -49280,6 +49575,16 @@ const _qu2y2k = function _historyUtils(){return(
   replayable(snap) {
     const m = /^module (@[\w-]+\/[\w.-]+)$/.exec(snap?._name ?? '');
     return m ? `() => importShim(${ JSON.stringify('/' + m[1] + '.js?v=4') }).then((m) => runtime.module(m.default))` : snap?._definition ?? '';
+  },
+  // null for an unnamed cell. Drafts replayed before 2026-12-12 gave such a cell its pid as a name.
+  nameOf(snap, pid) {
+    const name = snap?._name;
+    return typeof name === 'string' && name.length && name !== pid ? name : null;
+  },
+  // The runtime makes a variable for each builtin a module reads (FileAttachment, width). Attaching a
+  // file redefines FileAttachment; its source closes over the file list, so a replay could only break it.
+  isBuiltin(v) {
+    return v?._type === 2;
   },
   snapshotVariable(v) {
     if (!v)
@@ -49331,6 +49636,8 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
     if (playback_suspend && Date.now() < playback_suspend.until)
       return;
     let v = variable || previous.variable;
+    if (historyUtils.isBuiltin(v))
+      return;
     // lazyImport
     // Suprised the do not referentially match
     if (v._definition.toString() === identity.toString())
@@ -49898,6 +50205,7 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
+        v.pid = pid;
       }
       let def = null;
       try {
@@ -49906,7 +50214,7 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       }
       if (!def)
         continue;
-      v.define(snap._name || pid, Array.isArray(snap._inputs) ? snap._inputs : [], tag(def, {
+      v.define(historyUtils.nameOf(snap, pid), Array.isArray(snap._inputs) ? snap._inputs : [], tag(def, {
         source: 'playback',
         pid
       }));
@@ -49930,7 +50238,6 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/isomorphic-git-1-30-1", async () => runtime.module((await import("/@tomlarkworthy/isomorphic-git-1-30-1.js?v=4")).default));  
   main.define("module @tomlarkworthy/jszip-3-10-1", async () => runtime.module((await import("/@tomlarkworthy/jszip-3-10-1.js?v=4")).default));  
   main.define("module @tomlarkworthy/module-map", async () => runtime.module((await import("/@tomlarkworthy/module-map.js?v=4")).default));  
-  main.define("module @tomlarkworthy/exporter-3", async () => runtime.module((await import("/@tomlarkworthy/exporter-3.js?v=4")).default));  
   $def("_1f8tza", null, ["md"], _1f8tza);  
   $def("_jueqgn", "viewof temporal", ["Inputs"], _jueqgn);  
   $def("_d0qi2e", "temporal", ["Generators","viewof temporal"], _d0qi2e);  
@@ -49968,7 +50275,7 @@ export default function define(runtime, observer) {
   $def("_7uwj8h", "ensure_dir", ["known_dirs","fs"], _7uwj8h);  
   $def("_1ccskir", "known_repos", ["fs"], _1ccskir);  
   $def("_uyuv0r", "ensure_repo", ["known_repos","ensure_dir","git","fs"], _uyuv0r);  
-  $def("_1d8rexx", "ensure_branch", ["ensure_repo","listBranches","git","fs"], _1d8rexx);  
+  $def("_1d8rexx", "ensure_branch", ["ensure_repo","listBranches"], _1d8rexx);  
   $def("_nind58", "git_repo_layout", ["config","fs"], _nind58);  
   $def("_1vysjyo", "setFileAndCommit", ["setFilesAndCommit"], _1vysjyo);  
   $def("_1c4d7y5", "setFilesAndCommit", ["ensure_branch","git","fs","ensure_dir"], _1c4d7y5);  
@@ -49986,7 +50293,12 @@ export default function define(runtime, observer) {
   $def("_1hhkam2", "revertVariables", ["getVariableByPersistentId","runtime","history","initial_state","realize","historyUtils"], _1hhkam2);  
   $def("_41vg0h", "rewindToTime", ["history","applyHistoryState"], _41vg0h);  
   $def("_1rfq6xd", null, ["md"], _1rfq6xd);  
-  $def("_lh9ssh", "config", ["notebook_title","ensure_branch"], _lh9ssh);  
+  $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
+  $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
+  $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
+  $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
+  $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
   $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
@@ -50028,7 +50340,6 @@ export default function define(runtime, observer) {
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
   main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
-  main.define("notebook_title", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("notebook_title", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
   $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  
@@ -59271,8 +59582,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/stream-operators" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _15nmfm2 = function _1(md){return(
+>const _15nmfm2 = function _1(md){return(
 md`# RxJS inspired stream operators for *views*
 
 
@@ -59573,9 +59883,7 @@ const _px7gfx = function _interval(Inputs,Event){return(
 function interval({period = 0, invalidation}) {
   const result = Inputs.input();
   let count = 0;
-  debugger;
   const onTick = () => {
-    debugger;
     result.value = count++;
     result.dispatchEvent(new Event('input'));
   };
