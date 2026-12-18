@@ -8905,7 +8905,7 @@ const _xxrbj = function _focMsgNode(parseByline,peopleById,channelsByRkey,focAva
   };
   if (mine && editing.has(place)) openEditor();
 
-  for (const att of v.attachments || []) content.appendChild(focAttachmentNode(att));
+  for (const att of v.attachments || []) content.appendChild(focAttachmentNode(att, record.did));
 
   const reacts = reactionsByTarget.get(record.rkey);
   if (reacts && reacts.size) {
@@ -8992,7 +8992,7 @@ const _xxrbj = function _focMsgNode(parseByline,peopleById,channelsByRkey,focAva
   el.appendChild(tools);
   return el;
 });};
-const _u649k9 = function _focAttachmentNode(blobUrl,focConfig,cachedBlobUrl) {
+const _u649k9 = function _focAttachmentNode(blobUrl,focConfig,cachedBlobUrl,focRepoPds) {
   // One observer for every attachment this cell builds: resolving at render time would pull
   // the whole channel (34.8 MB for share-your-work) instead of what the reader can see.
   const pending = new WeakMap();
@@ -9006,7 +9006,9 @@ const _u649k9 = function _focAttachmentNode(blobUrl,focConfig,cachedBlobUrl) {
       if (load) load();
     }
   }, { rootMargin: "600px" });
-  return ((att) => {
+  // A blob lives in the repo of the record that names it: the bot's for a
+  // bridged post, the author's own for a native one.
+  return ((att, did = focConfig.botDid) => {
   const wrap = document.createElement("div");
   wrap.className = "fc-att";
   const blob = att.blob || {};
@@ -9017,17 +9019,18 @@ const _u649k9 = function _focAttachmentNode(blobUrl,focConfig,cachedBlobUrl) {
     wrap.textContent = "[" + name + " — no blob reference]";
     return wrap;
   }
-  const url = blobUrl(cid);
+  const pdsOf = did === focConfig.botDid ? Promise.resolve(focConfig.botPds) : focRepoPds(did);
+  const linkTo = (a) => pdsOf.then((pds) => { a.href = blobUrl(cid, did, pds); });
   // Media plays off the IndexedDB copy; the PDS URL stays the href and the fallback.
   const fromCache = (el) => {
-    pending.set(el, () => cachedBlobUrl(focConfig.botPds, focConfig.botDid, cid, mime)
+    pending.set(el, () => pdsOf.then((pds) => cachedBlobUrl(pds, did, cid, mime)
       .then((u) => { el.src = u; })
-      .catch(() => { el.src = url; }));
+      .catch(() => { el.src = blobUrl(cid, did, pds); })));
     io.observe(el);
   };
   if (mime.startsWith("image/")) {
     const a = document.createElement("a");
-    a.href = url;
+    linkTo(a);
     a.target = "_blank";
     a.rel = "noopener";
     const img = document.createElement("img");
@@ -9044,7 +9047,7 @@ const _u649k9 = function _focAttachmentNode(blobUrl,focConfig,cachedBlobUrl) {
     wrap.appendChild(v);
   } else {
     const a = document.createElement("a");
-    a.href = url;
+    linkTo(a);
     a.target = "_blank";
     a.rel = "noopener";
     a.textContent = "\u{1F4CE} " + name + (blob.size ? " (" + Math.round(blob.size / 1024) + " kB)" : "");
@@ -9131,9 +9134,138 @@ const _13s1lf3 = function _focComposerCss(focStyle,editor_theme_css) {
 .fc-send:hover:not(:disabled) { background: var(--theme-foreground-faintest, #eee); }
 .fc-send:disabled { opacity: .55; cursor: default; }
 .fc-composer-signin { font-size: 12px; color: var(--theme-foreground-muted, #666); padding: 4px 2px; }
+.fc-composer-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.fc-composer-files:empty { display: none; }
+.fc-composer-file { position: relative; border: 1px solid var(--theme-foreground-fainter, #ddd); border-radius: 4px;
+  background: var(--theme-background, #fff); }
+.fc-composer-file img { display: block; height: 56px; max-width: 120px; object-fit: cover; border-radius: 3px; }
+.fc-composer-file button { position: absolute; top: 1px; right: 1px; font-size: 11px; line-height: 1; padding: 1px 4px;
+  border: none; border-radius: 3px; cursor: pointer; background: rgba(0,0,0,.55); color: #fff; }
+.fc-composer-drop .fc-composer-editor { outline: 2px dashed var(--theme-foreground-focus, #0a58ca); }
+.fc-composer { position: relative; }
+.fc-mention-menu { position: absolute; z-index: 20; min-width: 220px; max-width: 340px; max-height: 260px; overflow: auto;
+  border: 1px solid var(--theme-foreground-fainter, #ccc); border-radius: 5px; background: var(--theme-background, #fff);
+  box-shadow: 0 2px 10px rgba(0,0,0,.15); font-size: 13px; padding: 2px 0; }
+.fc-mention-menu[hidden] { display: none; }
+.fc-mention-item { display: flex; align-items: center; gap: 6px; padding: 4px 8px; cursor: pointer; white-space: nowrap; }
+.fc-mention-item img, .fc-mention-item .fc-mention-dot { width: 20px; height: 20px; border-radius: 50%; flex: 0 0 auto;
+  background: var(--theme-foreground-faintest, #eee); object-fit: cover; }
+.fc-mention-item b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.fc-mention-item span { color: var(--theme-foreground-muted, #666); overflow: hidden; text-overflow: ellipsis; }
+.fc-mention-item.on { background: var(--theme-foreground-faintest, #e8eefc); }
+.fc-mention-note { padding: 4px 8px; color: var(--theme-foreground-muted, #666); }
 `);
 };
-const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema,currentSession,focPostMessage,focEditMessage,focPostToDoc,linkifyPastedUrl,invalidation) {
+const _focimagefiles = function _focImageFiles() {
+  // The images of a paste, a drop or a picker: a FileList, a DataTransfer's
+  // files or an array. Anything that is not an image is left out.
+  return (list) => Array.from(list || []).filter((f) => f && String(f.type || "").startsWith("image/"));
+};
+const _focimagefilestest = function _test_focImageFiles(focImageFiles) {
+  const png = { name: "a.png", type: "image/png" };
+  const jpg = { name: "b.jpg", type: "image/jpeg" };
+  const txt = { name: "c.txt", type: "text/plain" };
+  const got = focImageFiles([png, txt, null, jpg, { name: "d" }]);
+  if (got.length !== 2 || got[0] !== png || got[1] !== jpg) throw new Error(JSON.stringify(got));
+  if (focImageFiles(null).length !== 0) throw new Error("null");
+  return "images kept, the rest left out";
+};
+const _foccomposertest = async function _test_focComposer_images(focComposerCss,prosemirror,editableSchema,focPostToDoc,linkifyPastedUrl,focImageFiles,focComposerWith) {
+  // A composer with a stub session and post: an image pasted and one dropped
+  // reach focPostMessage as files, and the strip empties after the post. The
+  // box is out of sight and is never focused, so a reader's focus stays put.
+  let ended;
+  const ends = new Promise((r) => { ended = r; });
+  const posted = [];
+  const post = async (args) => { posted.push(args); return { uri: "at://x/y/z" }; };
+  const composer = focComposerWith({ focComposerCss, prosemirror, editableSchema, currentSession: { did: "did:plc:t", handle: "t.test" },
+    focPostMessage: post, focEditMessage: async () => null, focPostToDoc, linkifyPastedUrl, focImageFiles,
+    focMembers: async () => [], focMentionMatches: () => [], focResolveHandle: async () => null,
+    focConfig: { bskyProfile: "https://bsky.app/profile/" }, invalidation: ends });
+  const wrap = composer({ channelRkey: "test-images" });
+  wrap.style.cssText = "position:fixed;left:0;top:0;width:400px;opacity:0";
+  document.body.appendChild(wrap);
+  try {
+    const file = (name) => new window.File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" });
+    const dt = (f) => { const d = new window.DataTransfer(); d.items.add(f); return d; };
+    const pm = wrap.querySelector(".ProseMirror");
+    pm.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: dt(file("pasted.png")), bubbles: true, cancelable: true }));
+    const r = pm.getBoundingClientRect();
+    pm.dispatchEvent(new window.DragEvent("drop", { dataTransfer: dt(file("dropped.png")), clientX: r.left + 5, clientY: r.top + 5, bubbles: true, cancelable: true }));
+    const shown = wrap.querySelectorAll(".fc-composer-file").length;
+    if (shown !== 2) throw new Error("strip shows " + shown);
+    [...wrap.querySelectorAll(".fc-send")].find((b) => b.textContent === "Post").click();
+    await new Promise((r) => requestAnimationFrame(r));
+    const names = posted.length ? posted[0].files.map((f) => f.name).join() : "";
+    if (names !== "pasted.png,dropped.png") throw new Error("posted: " + names);
+    if (wrap.querySelectorAll(".fc-composer-file").length) throw new Error("strip not emptied");
+    return "paste and drop reach the post";
+  } finally {
+    wrap.remove();
+    ended();
+  }
+};
+const _focmentiontest = async function _test_focComposer_mention(focComposerCss,prosemirror,editableSchema,focPostToDoc,linkifyPastedUrl,focImageFiles,focMentionMatches,focDocToPost,focConfig,focComposerWith) {
+  // A composer with stub members: "@lar" shows the member, Enter picks it; a
+  // whole handle no member has is offered, resolved, and picked the same way.
+  // The posted doc reads back as #mention facets with each DID.
+  let ended;
+  const ends = new Promise((r) => { ended = r; });
+  const posted = [];
+  const post = async (args) => { posted.push(args); return { uri: "at://x/y/z" }; };
+  const members = async () => [{ did: "did:plc:lark", handle: "lark.test", displayName: "Lark Person", avatar: null },
+    { did: "did:plc:ivy", handle: "ivy.test", displayName: "Ivy", avatar: null }];
+  const resolve = async (h) => (h === "root.test" ? "did:plc:root" : null);
+  const composer = focComposerWith({ focComposerCss, prosemirror, editableSchema, currentSession: { did: "did:plc:t", handle: "t.test" },
+    focPostMessage: post, focEditMessage: async () => null, focPostToDoc, linkifyPastedUrl, focImageFiles,
+    focMembers: members, focMentionMatches, focResolveHandle: resolve, focConfig, invalidation: ends });
+  const wrap = composer({ channelRkey: "test-mention" });
+  wrap.style.cssText = "position:fixed;left:0;top:100px;width:400px;opacity:0";
+  document.body.appendChild(wrap);
+  const frame = () => new Promise((r) => setTimeout(r, 20));
+  try {
+    const v = wrap.editorView;
+    const pm = wrap.querySelector(".ProseMirror");
+    const key = (k) => pm.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    const menu = wrap.querySelector(".fc-mention-menu");
+    const focused = document.activeElement;
+    v.dispatch(v.state.tr.insertText("hi @lar"));
+    await frame();
+    const shown = [...menu.querySelectorAll(".fc-mention-item span")].map((e) => e.textContent).join();
+    if (menu.hidden || shown !== "@lark.test") throw new Error("menu for @lar: " + (menu.hidden ? "hidden" : shown));
+    key("Enter");
+    await frame();
+    if (!menu.hidden) throw new Error("menu still open after the pick");
+    if (document.activeElement !== focused) throw new Error("the pick moved focus");
+    v.dispatch(v.state.tr.insertText("and @root.test"));
+    await frame();
+    const typed = [...menu.querySelectorAll(".fc-mention-item b")].map((e) => e.textContent).join();
+    if (typed !== "@root.test") throw new Error("menu for @root.test: " + typed);
+    key("Tab");
+    await frame();
+    if (document.activeElement !== focused) throw new Error("the typed pick moved focus");
+    v.dispatch(v.state.tr.insertText("x@ivy"));
+    await frame();
+    if (!menu.hidden) throw new Error("an @ inside a word opened the menu");
+    v.dispatch(v.state.tr.insertText(" @iv"));
+    await frame();
+    key("Escape");
+    await frame();
+    if (!menu.hidden) throw new Error("Esc did not close the menu");
+    [...wrap.querySelectorAll(".fc-send")].find((b) => b.textContent === "Post").click();
+    await frame();
+    if (!posted.length) throw new Error("nothing posted");
+    const out = focDocToPost(posted[0].doc);
+    if (out.text !== "hi @lark.test and @root.test x@ivy @iv") throw new Error("text: " + JSON.stringify(out.text));
+    const got = out.facets.map((f) => f.features[0].$type.split("#")[1] + ":" + f.features[0].did + ":" + f.index.byteStart + "-" + f.index.byteEnd).join();
+    if (got !== "mention:did:plc:lark:3-13,mention:did:plc:root:18-28") throw new Error("facets: " + got);
+    return "member picked, typed handle resolved, both written as #mention";
+  } finally {
+    wrap.remove();
+    ended();
+  }
+};
+const _16iylcvwith = function _focComposerWith() {return (function _focComposer({focComposerCss,prosemirror,editableSchema,currentSession,focPostMessage,focEditMessage,focPostToDoc,linkifyPastedUrl,focImageFiles,focMembers,focMentionMatches,focResolveHandle,focConfig,invalidation}) {
   // The editor is @tomlarkworthy/editable-md's, not a new one: same schema,
   // same serializer, same theme sheet. Only the plugin list is restated, because
   // editable-md keeps its own inside a closure and binds its save path to the
@@ -9222,7 +9354,50 @@ const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema
     const send = document.createElement("button");
     send.className = "fc-send";
     send.textContent = opts.edit ? "Save" : opts.parent ? "Reply" : "Post";
+    // Images to post with the text: pasted, dropped or picked. An edit rewrites
+    // the text alone and keeps the record's attachments, so it takes none.
+    const files = [];
+    const strip = document.createElement("div");
+    strip.className = "fc-composer-files";
+    const showFiles = () => {
+      for (const img of strip.querySelectorAll("img")) URL.revokeObjectURL(img.src);
+      strip.replaceChildren(...files.map((f, i) => {
+        const item = document.createElement("span");
+        item.className = "fc-composer-file";
+        item.title = f.name || "image";
+        const img = document.createElement("img");
+        img.alt = f.name || "image";
+        img.src = URL.createObjectURL(f);
+        const drop = document.createElement("button");
+        drop.textContent = "\u00d7";
+        drop.title = "Remove";
+        drop.onclick = () => { files.splice(i, 1); showFiles(); };
+        item.append(img, drop);
+        return item;
+      }));
+    };
+    const addFiles = (list) => {
+      const images = focImageFiles(list);
+      if (!images.length) return false;
+      files.push(...images);
+      showFiles();
+      return true;
+    };
     bar.append(hint, status);
+    if (!opts.edit) {
+      const pick = document.createElement("input");
+      pick.type = "file";
+      pick.accept = "image/*";
+      pick.multiple = true;
+      pick.hidden = true;
+      pick.onchange = () => { addFiles(pick.files); pick.value = ""; };
+      const attach = document.createElement("button");
+      attach.className = "fc-send";
+      attach.textContent = "Image";
+      attach.title = "Attach images (or paste or drop them in the box)";
+      attach.onclick = () => pick.click();
+      bar.append(pick, attach);
+    }
     let cancel = null;
     if (opts.edit) {
       cancel = document.createElement("button");
@@ -9231,13 +9406,119 @@ const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema
       bar.append(cancel);
     }
     bar.append(send);
-    wrap.append(host, bar);
+    wrap.append(host, strip, bar);
 
     const live = { parent: opts.parent || null, channelRkey: opts.channelRkey, onPosted: opts.onPosted, lead: opts.lead || null,
       edit: opts.edit || null, onDone: opts.onDone };
-    const blank = () => prosemirror.EditorState.create({ schema: editableSchema, plugins: plugins() });
+
+    // @mentions. While the text before the caret is "@" and a query, a list of
+    // the community's members that fit it shows over the box; a query that is a
+    // whole handle ("name.domain") is offered too, resolved when picked. Arrows
+    // move, Enter or Tab picks, Esc closes. A pick puts "@handle" in the text
+    // under a link to the person's profile, which focDocToPost writes as a
+    // #mention facet with their DID.
+    const menu = document.createElement("div");
+    menu.className = "fc-mention-menu";
+    menu.hidden = true;
+    menu.setAttribute("role", "listbox");
+    wrap.append(menu);
+    const ment = { at: null, items: [], on: 0, shut: null, seq: 0 };
+    const mentionAt = (state) => {
+      const sel = state.selection;
+      if (!sel.empty || !sel.$from.parent.isTextblock || sel.$from.parent.type.spec.code) return null;
+      if (sel.$from.marks().some((m) => m.type.name === "code" || m.type.name === "link")) return null;
+      const $p = sel.$from;
+      const before = $p.parent.textBetween(Math.max(0, $p.parentOffset - 80), $p.parentOffset, null, "\ufffc");
+      const m = /(^|[\s(])@([a-zA-Z0-9.-]*)$/.exec(before);
+      return m ? { from: sel.from - m[2].length - 1, to: sel.from, q: m[2] } : null;
+    };
+    const hideMenu = () => { ment.at = null; ment.items = []; menu.hidden = true; menu.replaceChildren(); };
+    const drawMenu = (v) => {
+      if (!ment.at || !ment.items.length) { menu.hidden = true; menu.replaceChildren(); return; }
+      menu.replaceChildren(...ment.items.map((p, i) => {
+        const row = document.createElement("div");
+        row.className = "fc-mention-item" + (i === ment.on ? " on" : "");
+        row.setAttribute("role", "option");
+        const face = p.avatar ? document.createElement("img") : document.createElement("i");
+        if (p.avatar) { face.src = p.avatar; face.alt = ""; } else face.className = "fc-mention-dot";
+        const name = document.createElement("b");
+        name.textContent = p.typed ? "@" + p.handle : p.displayName || p.handle;
+        const handle = document.createElement("span");
+        handle.textContent = p.typed ? "resolve this handle" : "@" + p.handle;
+        row.append(face, name, handle);
+        row.onmousedown = (e) => { e.preventDefault(); pickMention(v, i); };
+        return row;
+      }));
+      menu.hidden = false;
+      const box = wrap.getBoundingClientRect();
+      const c = v.coordsAtPos(ment.at.from);
+      menu.style.left = Math.max(0, Math.min(c.left - box.left, box.width - 230)) + "px";
+      menu.style.bottom = (box.bottom - c.top + 2) + "px";
+      menu.style.top = "auto";
+    };
+    const refreshMention = (v) => {
+      const at = mentionAt(v.state);
+      if (!at || (ment.shut === at.from)) { if (!at) ment.shut = null; hideMenu(); return; }
+      const same = ment.at && ment.at.from === at.from && ment.at.q === at.q;
+      ment.at = at;
+      if (same) return;
+      const seq = ++ment.seq;
+      focMembers().catch(() => []).then((people) => {
+        if (seq !== ment.seq || !ment.at) return;
+        const items = focMentionMatches(people, at.q);
+        const h = at.q.toLowerCase().replace(/\.+$/, "");
+        if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h) && !items.some((p) => p.handle.toLowerCase() === h)) items.push({ handle: h, typed: true });
+        ment.items = items;
+        ment.on = 0;
+        drawMenu(v);
+      });
+    };
+    const pickMention = async (v, i) => {
+      const p = ment.items[i];
+      const at = ment.at;
+      if (!p || !at) return;
+      hideMenu();
+      let did = p.did;
+      if (!did) {
+        status.classList.remove("err");
+        status.textContent = "Resolving @" + p.handle + "…";
+        did = await focResolveHandle(p.handle);
+        status.textContent = "";
+        if (!did) { status.classList.add("err"); status.textContent = "No account has the handle @" + p.handle; return; }
+      }
+      // The text may have moved while a handle resolved: pick only into the same "@query".
+      const now = mentionAt(v.state);
+      if (!now || now.from !== at.from || now.q !== at.q) return;
+      const s = editableSchema;
+      const tr = v.state.tr.replaceWith(at.from, at.to, [
+        s.text("@" + p.handle, [s.marks.link.create({ href: focConfig.bskyProfile + did })]), s.text(" ")]);
+      tr.setStoredMarks([]);
+      v.dispatch(tr.scrollIntoView());
+    };
+    const mentionPlugin = new prosemirror.Plugin({
+      view: () => ({ update: (v) => refreshMention(v), destroy: hideMenu }),
+      props: { handleDOMEvents: { blur: () => { hideMenu(); return false; } } }
+    });
+    const mentionKey = (v, event) => {
+      if (menu.hidden || !ment.items.length) return false;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const n = ment.items.length;
+        ment.on = (ment.on + (event.key === "ArrowDown" ? 1 : n - 1)) % n;
+        drawMenu(v);
+      } else if ((event.key === "Enter" && !(event.shiftKey || event.metaKey || event.ctrlKey)) || event.key === "Tab") {
+        pickMention(v, ment.on);
+      } else if (event.key === "Escape") {
+        ment.shut = ment.at && ment.at.from;
+        hideMenu();
+      } else return false;
+      event.preventDefault();
+      return true;
+    };
+
+    const editorPlugins = () => plugins().concat([mentionPlugin]);
+    const blank = () => prosemirror.EditorState.create({ schema: editableSchema, plugins: editorPlugins() });
     const initial = () => live.edit
-      ? prosemirror.EditorState.create({ schema: editableSchema, plugins: plugins(), doc: focPostToDoc(live.edit, editableSchema) })
+      ? prosemirror.EditorState.create({ schema: editableSchema, plugins: editorPlugins(), doc: focPostToDoc(live.edit, editableSchema) })
       : blank();
     // An edit box is for one record and goes away when it closes; a post box stays.
     const close = (res) => {
@@ -9258,8 +9539,10 @@ const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema
           close(res);
           return;
         }
-        const res = await focPostMessage({ parent: live.parent, channelRkey: live.channelRkey, doc: view.state.doc, lead: live.lead });
+        const res = await focPostMessage({ parent: live.parent, channelRkey: live.channelRkey, doc: view.state.doc, lead: live.lead, files: files.slice() });
         view.updateState(blank());
+        files.length = 0;
+        showFiles();
         status.textContent = "Posted";
         setTimeout(() => { if (status.isConnected) status.textContent = ""; }, 4000);
         if (live.onPosted) live.onPosted(res);
@@ -9274,6 +9557,7 @@ const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema
     const view = new prosemirror.EditorView(host, {
       state: initial(),
       handleKeyDown(v, event) {
+        if (mentionKey(v, event)) return true;
         if (live.edit && event.key === "Escape") {
           event.preventDefault();
           close(null);
@@ -9286,24 +9570,46 @@ const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema
         }
         return false;
       },
-      handlePaste(v, event) { return linkifyPastedUrl(v, event); }
+      handlePaste(v, event) {
+        if (!live.edit && event.clipboardData && addFiles(event.clipboardData.files)) {
+          event.preventDefault();
+          return true;
+        }
+        return linkifyPastedUrl(v, event);
+      },
+      handleDrop(v, event) {
+        if (live.edit || !event.dataTransfer || !addFiles(event.dataTransfer.files)) return false;
+        event.preventDefault();
+        wrap.classList.remove("fc-composer-drop");
+        return true;
+      }
     });
+    if (!opts.edit) {
+      host.addEventListener("dragover", (e) => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) wrap.classList.add("fc-composer-drop");
+      });
+      host.addEventListener("dragleave", () => wrap.classList.remove("fc-composer-drop"));
+      host.addEventListener("drop", () => wrap.classList.remove("fc-composer-drop"));
+    }
     send.onclick = submit;
+    // The view, for a test or a tool that drives the box.
+    wrap.editorView = view;
     if (cancel) cancel.onclick = () => close(null);
-    cache.set(key, { wrap, view, opts: live });
+    cache.set(key, { wrap, view, opts: live, files });
     // Browsing threads would otherwise leave one live EditorView per thread
     // visited. Drop the oldest empty ones; anything with a draft in it stays.
     if (cache.size > 12) {
       for (const [k, e] of cache) {
         if (cache.size <= 12) break;
-        if (k === key || k.startsWith("e:") || e.view.state.doc.textContent.trim()) continue;
+        if (k === key || k.startsWith("e:") || e.view.state.doc.textContent.trim() || e.files.length) continue;
         e.view.destroy();
         cache.delete(k);
       }
     }
     return wrap;
   };
-};
+});};
+const _16iylcv = function _focComposer(focComposerCss,prosemirror,editableSchema,currentSession,focPostMessage,focEditMessage,focPostToDoc,linkifyPastedUrl,focImageFiles,focMembers,focMentionMatches,focResolveHandle,focConfig,invalidation,focComposerWith) {return focComposerWith({focComposerCss,prosemirror,editableSchema,currentSession,focPostMessage,focEditMessage,focPostToDoc,linkifyPastedUrl,focImageFiles,focMembers,focMentionMatches,focResolveHandle,focConfig,invalidation});};
 const _r9yd3x = function _focKeyed() {
   // A row whose signature is unchanged keeps its node, so what is on screen is
   // never detached: its images, scroll and focus survive an archive yield.
@@ -9526,9 +9832,10 @@ const _focedtest = function _test_focPostToDoc_roundtrip(focPostToDoc,focDocToPo
     { text: "a \u{1F600}b\u{1F600} c", facets: [F("italic", 2, 11)] },
     { text: "one\ntwo\n\nthree", facets: [F("code", 4, 7)] },
     { text: "see example now", facets: [F("link", 4, 11, { uri: "https://example.com" })] },
-    { text: "\u{1F4CC} Projects \u203a \u201cq\u201d\nnote", facets: [F("link", 0, 21, { uri: "https://x.test/#a" })] }
+    { text: "\u{1F4CC} Projects \u203a \u201cq\u201d\nnote", facets: [F("link", 0, 21, { uri: "https://x.test/#a" })] },
+    { text: "hi \u{1F600} @lark.test and @Tom Larkworthy", facets: [F("mention", 8, 18, { did: "did:plc:lark" }), F("mention", 23, 38, { did: "did:plc:tom" })] }
   ];
-  const key = (fs) => JSON.stringify(fs.map((f) => [f.index.byteStart, f.index.byteEnd, f.features[0].$type, f.features[0].uri || ""]).sort());
+  const key = (fs) => JSON.stringify(fs.map((f) => [f.index.byteStart, f.index.byteEnd, f.features[0].$type, f.features[0].uri || f.features[0].did || ""]).sort());
   for (const c of cases) {
     const back = focDocToPost(focPostToDoc({ value: c }, editableSchema));
     if (back.text !== c.text) throw new Error("text: " + JSON.stringify([c.text, back.text]));
@@ -9548,7 +9855,7 @@ export default function define(runtime, observer) {
   $def("_1ton846", "focChatState", [], _1ton846);  
   $def("_pxphc6", "focDaySeparator", ["focFmt"], _pxphc6);  
   $def("_xxrbj", "focMsgNode", ["parseByline","peopleById","channelsByRkey","focAvatarNode","focGoTab","focFmt","renderBody","focWriteHash","focAttachmentNode","reactionsByTarget","repliesByParent","focPermalink","focConfig","focChatState","currentSession","focComposer"], _xxrbj);  
-  $def("_u649k9", "focAttachmentNode", ["blobUrl","focConfig","cachedBlobUrl"], _u649k9);  
+  $def("_u649k9", "focAttachmentNode", ["blobUrl","focConfig","cachedBlobUrl","focRepoPds"], _u649k9);  
   $def("_144ji46", "focPermalink", ["focReadHash"], _144ji46);  
   main.define("focConfig", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focConfig", _));  
   main.define("archive", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("archive", _));  
@@ -9565,7 +9872,8 @@ export default function define(runtime, observer) {
   main.define("renderBody", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("renderBody", _));  
   main.define("renderFacets", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("renderFacets", _));  
   main.define("focEscape", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focEscape", _));  
-  main.define("blobUrl", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("blobUrl", _));  
+  main.define("blobUrl", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("blobUrl", _));
+  main.define("focRepoPds", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focRepoPds", _));  
   main.define("people", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("people", _));  
   main.define("peopleById", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("peopleById", _));  
   main.define("focFmt", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focFmt", _));  
@@ -9602,9 +9910,17 @@ export default function define(runtime, observer) {
   main.define("focEditMessage", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focEditMessage", _));  
   main.define("focPostToDoc", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focPostToDoc", _));  
   main.define("focDocToPost", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focDocToPost", _));  
+  main.define("focMembers", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focMembers", _));
+  main.define("focMentionMatches", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focMentionMatches", _));
+  main.define("focResolveHandle", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("focResolveHandle", _));
   main.define("currentSession", ["module @tomlarkworthy/foc-data", "@variable"], (_, v) => v.import("currentSession", _));  
   $def("_13s1lf3", "focComposerCss", ["focStyle","editor_theme_css"], _13s1lf3);  
-  $def("_16iylcv", "focComposer", ["focComposerCss","prosemirror","editableSchema","currentSession","focPostMessage","focEditMessage","focPostToDoc","linkifyPastedUrl","invalidation"], _16iylcv);  
+  $def("_focimagefiles", "focImageFiles", [], _focimagefiles);
+  $def("_focimagefilestest", "test_focImageFiles", ["focImageFiles"], _focimagefilestest);
+  $def("_foccomposertest", "test_focComposer_images", ["focComposerCss","prosemirror","editableSchema","focPostToDoc","linkifyPastedUrl","focImageFiles","focComposerWith"], _foccomposertest);
+  $def("_focmentiontest", "test_focComposer_mention", ["focComposerCss","prosemirror","editableSchema","focPostToDoc","linkifyPastedUrl","focImageFiles","focMentionMatches","focDocToPost","focConfig","focComposerWith"], _focmentiontest);
+  $def("_16iylcvwith", "focComposerWith", [], _16iylcvwith);
+  $def("_16iylcv", "focComposer", ["focComposerCss","prosemirror","editableSchema","currentSession","focPostMessage","focEditMessage","focPostToDoc","linkifyPastedUrl","focImageFiles","focMembers","focMentionMatches","focResolveHandle","focConfig","invalidation","focComposerWith"], _16iylcv);  
   $def("_r9yd3x", "focKeyed", [], _r9yd3x);  
   $def("_iqoxhe", "focMsgSig", ["reactionsByTarget","repliesByParent","focFmt","currentSession"], _iqoxhe);  
   $def("_i0s42i", "focChannelRows", ["focMoreCss","topLevelByChannel","archive","focFmt","focDaySeparator","focMsgSig","focMsgNode"], _i0s42i);  
@@ -20055,7 +20371,9 @@ const _1242fwm = function _parseByline(focConfig) {return ((record) => {
   const name = raw ? focConfig.nameAliases[raw] || raw : fallback;
   const bytePrefix = m ? new window.TextEncoder().encode(m[0]).length : 0;
   let did = native ? record.did : null;
-  for (const f of v.facets || []) {
+  // The bridge's byline is a mention facet at byte 0 naming the author. In a
+  // native post a mention at byte 0 names someone else: the author is the repo.
+  for (const f of native ? [] : v.facets || []) {
     if (!f.index || f.index.byteStart !== 0) continue;
     for (const feat of f.features || []) {
       if (feat.did) did = feat.did;
@@ -20121,7 +20439,7 @@ const _aaqg0h = function _renderBody(parseByline,renderFacets,bodyText) {return 
   const b = parseByline(record);
   return renderFacets(bodyText(record), v.facets, b.bytePrefix);
 });};
-const _1ogx4fw = function _blobUrl(focConfig) {return ((cid) => focConfig.botPds + "/xrpc/com.atproto.sync.getBlob?did=" + encodeURIComponent(focConfig.botDid) + "&cid=" + encodeURIComponent(cid));};
+const _1ogx4fw = function _blobUrl(focConfig) {return ((cid, did = focConfig.botDid, pds = focConfig.botPds) => pds + "/xrpc/com.atproto.sync.getBlob?did=" + encodeURIComponent(did) + "&cid=" + encodeURIComponent(cid));};
 const _h49ht1 = function _profiles() {
   const cache = new Map();
   const inflight = new Map();
@@ -20763,16 +21081,27 @@ const _cd97z8 = function _orphanThreadRoots(archive) {
   }
   return { standIn, isStandIn, missing: [...byParent.keys()], orphans: [...byParent.values()].reduce((n, k) => n + k.length, 0) };
 };
-const _19qgt1t = function _focDocToPost() {
+const _19qgt1t = function _focDocToPost(focConfig) {
   // A ProseMirror doc from the editable-md schema -> the {text, facets} pair a
   // social.colibri.message carries. Marks become byte-range facets, so no
   // markdown syntax survives into the record: Colibri and Slack both render
   // from facets, not from asterisks.
+  // A mention is a link mark over "@handle" whose href is a DID's profile URL,
+  // focConfig.bskyProfile + did. It becomes a #mention facet with that DID, in
+  // the shape Colibri writes. `code` holds the byte ranges of code blocks, where
+  // focTypedMentions finds no handle.
   const enc = new window.TextEncoder();
   const KIND = { strong: "bold", em: "italic", code: "code", link: "link" };
+  const profile = focConfig.bskyProfile;
+  const mentionDid = (node, m) => {
+    if (m.type.name !== "link" || !node.text.startsWith("@")) return null;
+    const href = String(m.attrs.href || "");
+    return href.startsWith(profile + "did:") ? href.slice(profile.length) : null;
+  };
   return (doc) => {
     let text = "";
     const facets = [];
+    const code = [];
     const at = () => enc.encode(text).length;
     const inline = (node) => {
       if (node.isText) {
@@ -20780,6 +21109,12 @@ const _19qgt1t = function _focDocToPost() {
         text += node.text;
         const byteEnd = at();
         for (const m of node.marks) {
+          const did = mentionDid(node, m);
+          if (did) {
+            facets.push({ $type: "social.colibri.richtext.facet", index: { byteStart, byteEnd },
+              features: [{ $type: "social.colibri.richtext.facet#mention", did }] });
+            continue;
+          }
           const kind = KIND[m.type.name];
           if (!kind) continue;
           const $type = "social.colibri.richtext.facet#" + kind;
@@ -20793,7 +21128,12 @@ const _19qgt1t = function _focDocToPost() {
     };
     const block = (node, prefix) => {
       if (prefix) text += prefix;
-      if (node.type.name === "code_block") { text += "```\n" + node.textContent + "\n```"; return; }
+      if (node.type.name === "code_block") {
+        const byteStart = at();
+        text += "```\n" + node.textContent + "\n```";
+        code.push({ byteStart, byteEnd: at() });
+        return;
+      }
       if (node.isTextblock) { node.forEach(inline); return; }
       const bullet = node.type.name === "bullet_list";
       const ordered = node.type.name === "ordered_list";
@@ -20807,38 +21147,125 @@ const _19qgt1t = function _focDocToPost() {
       if (i > 0) text += "\n\n";
       block(node, "");
     });
-    return { text: text.replace(/\s+$/, ""), facets };
+    return { text: text.replace(/\s+$/, ""), facets, code };
   };
 };
-const _2w4gjy = function _focPostMessage(focDocToPost,ensureScopes,focConfig,xrpc,focProfileName) {
+const _focuploadwith = function _focUploadBlobWith() {return (function _focUploadBlob({xrpc}) {
+  // One file into the signed-in member's own repo as a blob, answered in the
+  // attachment shape the bridge writes: {blob, name}. A blob no record names
+  // is dropped by the PDS, so upload only what is about to be posted.
+  return async (sess, file) => {
+    const res = await xrpc(sess, "com.atproto.repo.uploadBlob", {
+      method: "POST",
+      headers: { "content-type": file.type || "application/octet-stream" },
+      body: file
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new Error("uploadBlob " + res.status + " " + detail.slice(0, 300));
+    }
+    const out = await res.json();
+    return { blob: out.blob, name: file.name || "image" };
+  };
+});};
+const _focupload = function _focUploadBlob(xrpc,focUploadBlobWith) {return focUploadBlobWith({xrpc});};
+const _focmsgrecord = function _focMessageRecord() {
+  // The social.colibri.message a native post writes. `attachments` only when
+  // there are some, in the bridge's {blob, name} shape, so the reader and the
+  // reverse bridge see one spelling.
+  return ({ coll, text, facets, chanUri, parentUri, attachments = [], createdAt }) => ({
+    $type: coll,
+    text,
+    facets,
+    channel: chanUri,
+    createdAt,
+    ...(parentUri ? { parent: parentUri } : {}),
+    ...(attachments.length ? { attachments } : {})
+  });
+};
+const _focmsgrecordtest = function _test_focMessageRecord(focMessageRecord) {
+  const base = { coll: "social.colibri.message", text: "hi", facets: [], chanUri: "at://c/social.colibri.channel/k", createdAt: "2026-12-18T00:00:00.000Z" };
+  const plain = focMessageRecord(base);
+  if ("attachments" in plain || "parent" in plain) throw new Error("plain: " + JSON.stringify(plain));
+  const blob = { $type: "blob", ref: { $link: "bafkreiexample" }, mimeType: "image/png", size: 3 };
+  const withAtt = focMessageRecord({ ...base, parentUri: "at://d/social.colibri.message/r", attachments: [{ blob, name: "a.png" }] });
+  if (JSON.stringify(withAtt.attachments) !== JSON.stringify([{ blob, name: "a.png" }])) throw new Error("attachments: " + JSON.stringify(withAtt));
+  if (withAtt.parent !== "at://d/social.colibri.message/r") throw new Error("parent: " + withAtt.parent);
+  return "record with and without attachments";
+};
+const _focbloburltest = function _test_blobUrl_author(blobUrl,focConfig) {
+  const bot = blobUrl("bafkreiexample");
+  const want = focConfig.botPds + "/xrpc/com.atproto.sync.getBlob?did=" + encodeURIComponent(focConfig.botDid) + "&cid=bafkreiexample";
+  if (bot !== want) throw new Error("bot: " + bot);
+  const own = blobUrl("bafkreiexample", "did:plc:author", "https://pds.example");
+  if (own !== "https://pds.example/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Aauthor&cid=bafkreiexample") throw new Error("author: " + own);
+  return "bot and author blob URLs";
+};
+const _focposttest = async function _test_focPostMessage_image(focDocToPost,focConfig,focMessageRecord,focPostMessageWith,focUploadBlobWith) {
+  // The post path with a stub session: an image-only post asks the blob scope,
+  // uploads the file into the author's repo and names it in `attachments`.
+  const sess = { did: "did:plc:author", handle: "author.test" };
+  const calls = [];
+  let scopes = null;
+  const ensure = async (s) => { scopes = s; return sess; };
+  const blob = { $type: "blob", ref: { $link: "bafkreiexample" }, mimeType: "image/png", size: 4 };
+  const xrpcStub = async (_s, path, init) => {
+    calls.push({ path, init });
+    const body = path === "com.atproto.repo.uploadBlob" ? { blob } : { uri: "at://did:plc:author/social.colibri.message/3test", cid: "bafyrecord" };
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  const upload = focUploadBlobWith({ xrpc: xrpcStub });
+  const typedMention = { index: { byteStart: 0, byteEnd: 0 }, features: [{ $type: "social.colibri.richtext.facet#mention", did: "did:plc:typed" }] };
+  const echoed = [];
+  const post = focPostMessageWith({ focDocToPost, ensureScopes: ensure, focConfig, xrpc: xrpcStub, focProfileName: async () => null,
+    focUploadBlob: upload, focMessageRecord, focTypedMentions: async (b) => ({ ...b, facets: b.facets.concat([typedMention]) }),
+    focEcho: (rec) => echoed.push(rec) });
+  const file = new window.File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+  await post({ channelRkey: "chan", doc: { forEach() {} }, files: [file] });
+  if (echoed.length !== 1 || echoed[0].did !== sess.did) throw new Error("echo: " + JSON.stringify(echoed));
+  if (JSON.stringify(scopes) !== JSON.stringify(["repo:social.colibri.message", "blob:*/*"])) throw new Error("scopes: " + JSON.stringify(scopes));
+  if (calls.map((c) => c.path).join() !== "com.atproto.repo.uploadBlob,com.atproto.repo.createRecord") throw new Error("calls: " + calls.map((c) => c.path));
+  if (calls[0].init.body !== file || calls[0].init.headers["content-type"] !== "image/png") throw new Error("upload: " + JSON.stringify(calls[0].init.headers));
+  const sent = JSON.parse(calls[1].init.body);
+  if (sent.repo !== sess.did) throw new Error("repo: " + sent.repo);
+  if (JSON.stringify(sent.record.attachments) !== JSON.stringify([{ blob, name: "shot.png" }])) throw new Error("attachments: " + JSON.stringify(sent.record));
+  if (JSON.stringify(sent.record.facets) !== JSON.stringify([typedMention])) throw new Error("typed mentions not applied: " + JSON.stringify(sent.record.facets));
+  return "image-only post: blob scope, uploadBlob, attachments, typed mentions";
+};
+const _focecho = function _focEcho() {
+  // A message just written, shown to its author at once: it goes into the page's
+  // outbox and wakes the archive, which merges it before the tail brings it back.
+  return (rec) => {
+    window.__focOutbox = window.__focOutbox || [];
+    window.__focOutbox.push(rec);
+    if (window.__focWake) window.__focWake();
+  };
+};
+const _2w4gjywith = function _focPostMessageWith() {return (function _focPostMessage({focDocToPost,ensureScopes,focConfig,xrpc,focProfileName,focUploadBlob,focMessageRecord,focTypedMentions,focEcho}) {
   // Writes a social.colibri.message into the signed-in member's OWN repo, which
   // is where a native Colibri post lives. The reverse bridge sees it on
   // Jetstream, mirrors it to Slack and logs a bridge event; the tail then picks
   // it up like any other post. The outbox entry below is only so the author sees
   // their own message immediately rather than waiting for that round trip.
   const COLL = "social.colibri.message";
-  return async ({ parent, channelRkey, doc, lead }) => {
-    const body = focDocToPost(doc);
-    if (!body.text.trim()) throw new Error("Nothing to post");
+  return async ({ parent, channelRkey, doc, lead, files = [] }) => {
+    const body = await focTypedMentions(focDocToPost(doc));
+    if (!body.text.trim() && !files.length) throw new Error("Nothing to post");
     // `lead` is a first line with its own facets (an annotation's target link); the
     // note's facets shift past it.
     const shift = lead ? new window.TextEncoder().encode(lead.text + "\n").length : 0;
     const text = lead ? lead.text + "\n" + body.text : body.text;
     const facets = (lead ? lead.facets || [] : []).concat(body.facets.map((f) =>
       shift ? { ...f, index: { byteStart: f.index.byteStart + shift, byteEnd: f.index.byteEnd + shift } } : f));
-    const sess = await ensureScopes(["repo:" + COLL]);
+    // An image is a blob in the author's repo, which takes the blob scope.
+    const sess = await ensureScopes(["repo:" + COLL].concat(files.length ? ["blob:*/*"] : []));
     const chanUri = "at://" + focConfig.communityDid + "/social.colibri.channel/" + channelRkey;
     const parentUri = parent
       ? "at://" + (parent.did || focConfig.botDid) + "/" + COLL + "/" + parent.rkey
       : null;
-    const record = {
-      $type: COLL,
-      text,
-      facets,
-      channel: chanUri,
-      createdAt: new Date().toISOString(),
-      ...(parentUri ? { parent: parentUri } : {})
-    };
+    const attachments = [];
+    for (const file of files) attachments.push(await focUploadBlob(sess, file));
+    const record = focMessageRecord({ coll: COLL, text, facets, chanUri, parentUri, attachments, createdAt: new Date().toISOString() });
     const res = await xrpc(sess, "com.atproto.repo.createRecord", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -20857,19 +21284,211 @@ const _2w4gjy = function _focPostMessage(focDocToPost,ensureScopes,focConfig,xrp
     };
     const name = await focProfileName(sess.did).catch(() => null);
     if (name) echo.authorName = name;
-    window.__focOutbox = window.__focOutbox || [];
-    window.__focOutbox.push(echo);
-    if (window.__focWake) window.__focWake();
+    focEcho(echo);
     return { uri: out.uri, cid: out.cid, rkey: echo.rkey };
   };
-};
+});};
+const _2w4gjy = function _focPostMessage(focDocToPost,ensureScopes,focConfig,xrpc,focProfileName,focUploadBlob,focMessageRecord,focTypedMentions,focEcho,focPostMessageWith) {return focPostMessageWith({focDocToPost,ensureScopes,focConfig,xrpc,focProfileName,focUploadBlob,focMessageRecord,focTypedMentions,focEcho});};
 
-const _focp2d = function _focPostToDoc() {
+const _focmemberswith = function _focMembersWith() {return (function _focMembers({focConfig,focListRecords,profiles}) {
+  // The community's members as people to mention: each social.colibri.member of
+  // the community repo, with the handle, name and avatar of its bsky profile.
+  // Read once, on the first "@" typed, not at page load; a failed read is read
+  // again at the next "@".
+  let got = null;
+  return () => {
+    if (!got) {
+      got = (async () => {
+        const recs = await focListRecords(focConfig.communityPds, focConfig.communityDid, "social.colibri.member", { delayMs: 0 });
+        const dids = [...new Set(recs.map((r) => r.value && r.value.subject).filter((d) => typeof d === "string" && d.startsWith("did:")))];
+        const byDid = await profiles(dids);
+        return dids.map((did) => {
+          const p = byDid.get(did);
+          return { did, handle: p && p.handle && p.handle !== "handle.invalid" ? p.handle : null,
+            displayName: p ? (p.displayName || "").trim() : "", avatar: p ? p.avatar || null : null };
+        }).filter((p) => p.handle);
+      })();
+      got.catch(() => { got = null; });
+    }
+    return got;
+  };
+});};
+const _focmembers = function _focMembers(focConfig,focListRecords,profiles,focMembersWith) {return focMembersWith({focConfig,focListRecords,profiles});};
+const _focmentionmatches = function _focMentionMatches() {
+  // The people whose handle or name fits what was typed after "@", best first:
+  // a handle that starts with it, then a word of the name that does, then either
+  // that holds it. Case is ignored.
+  return (people, q, limit = 8) => {
+    const s = String(q || "").toLowerCase();
+    const rank = (p) => {
+      const h = p.handle.toLowerCase(), n = (p.displayName || "").toLowerCase();
+      if (h.startsWith(s)) return 0;
+      if (n.split(/\s+/).some((w) => w.startsWith(s))) return 1;
+      if (h.includes(s) || n.includes(s)) return 2;
+      return -1;
+    };
+    return (people || []).map((p) => ({ p, r: rank(p) })).filter((x) => x.r >= 0)
+      .sort((a, b) => a.r - b.r || a.p.handle.localeCompare(b.p.handle)).slice(0, limit).map((x) => x.p);
+  };
+};
+const _focmentionmatchestest = function _test_focMentionMatches(focMentionMatches) {
+  const people = [
+    { did: "did:plc:a", handle: "larkworthy.bsky.social", displayName: "Tom Larkworthy" },
+    { did: "did:plc:b", handle: "ivy.example", displayName: "Ivy Reese" },
+    { did: "did:plc:c", handle: "skylark.test", displayName: "" },
+    { did: "did:plc:d", handle: "tom.test", displayName: "Someone Else" }
+  ];
+  const h = (q) => focMentionMatches(people, q).map((p) => p.handle).join();
+  if (h("lark") !== "larkworthy.bsky.social,skylark.test") throw new Error("lark: " + h("lark"));
+  if (h("TOM") !== "tom.test,larkworthy.bsky.social") throw new Error("tom: " + h("TOM"));
+  if (h("reese") !== "ivy.example") throw new Error("reese: " + h("reese"));
+  if (h("zzz") !== "") throw new Error("zzz: " + h("zzz"));
+  if (focMentionMatches(people, "", 2).length !== 2) throw new Error("limit");
+  return "handle prefix, name word, then substring";
+};
+const _focresolvehandle = function _focResolveHandle() {
+  // A handle -> its DID, or null when it does not resolve. Cached for the page.
+  const cache = new Map();
+  return (handle) => {
+    const h = String(handle || "").replace(/^@/, "").toLowerCase();
+    if (!h.includes(".")) return Promise.resolve(null);
+    if (!cache.has(h)) {
+      cache.set(h, fetch("https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=" + encodeURIComponent(h))
+        .then((r) => (r.ok ? r.json() : {})).then((j) => (typeof j.did === "string" && j.did.startsWith("did:") ? j.did : null))
+        .catch(() => { cache.delete(h); return null; }));
+    }
+    return cache.get(h);
+  };
+};
+const _foctypedmentions = function _focTypedMentions(focResolveHandle) {
+  // A handle typed whole, "@name.domain", and not picked from the list: resolved
+  // at send and written as a #mention facet over its bytes. One that does not
+  // resolve, or that a facet or a code block already covers, stays plain text.
+  // An "@" inside a word (an email address) is not a mention.
+  const enc = new window.TextEncoder();
+  return async (body, resolve = focResolveHandle) => {
+    const text = body.text;
+    const ranges = body.facets.map((f) => f.index).filter(Boolean).concat(body.code || []);
+    const covered = (s, e) => ranges.some((r) => r.byteStart < e && s < r.byteEnd);
+    const found = [];
+    const token = /(^|[\s(])@([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/g;
+    for (let m; (m = token.exec(text));) {
+      const at = m.index + m[1].length;
+      const byteStart = enc.encode(text.slice(0, at)).length;
+      const byteEnd = byteStart + enc.encode("@" + m[2]).length;
+      if (!covered(byteStart, byteEnd)) found.push({ handle: m[2], byteStart, byteEnd });
+    }
+    if (!found.length) return body;
+    const dids = await Promise.all(found.map((f) => resolve(f.handle).catch(() => null)));
+    const added = found.flatMap((f, i) => dids[i] ? [{ $type: "social.colibri.richtext.facet",
+      index: { byteStart: f.byteStart, byteEnd: f.byteEnd },
+      features: [{ $type: "social.colibri.richtext.facet#mention", did: dids[i] }] }] : []);
+    return { ...body, facets: body.facets.concat(added).sort((a, b) => a.index.byteStart - b.index.byteStart) };
+  };
+};
+const _foctypedmentionstest = async function _test_focTypedMentions(focTypedMentions) {
+  const known = { "root.test": "did:plc:root", "lark.test": "did:plc:lark" };
+  const asked = [];
+  const resolve = async (h) => { asked.push(h); return known[h] || null; };
+  const text = "hi @root.test and \u{1F600} @lark.test, mail x@lark.test @nope.test. @single";
+  const enc = new TextEncoder();
+  const b = (s) => enc.encode(s).length;
+  const lark = text.indexOf("@lark.test");
+  const picked = { index: { byteStart: b(text.slice(0, lark)), byteEnd: b(text.slice(0, lark)) + 10 },
+    features: [{ $type: "social.colibri.richtext.facet#mention", did: "did:plc:picked" }] };
+  const out = await focTypedMentions({ text, facets: [picked] }, resolve);
+  if (asked.join() !== "root.test,nope.test") throw new Error("asked: " + asked);
+  const got = out.facets.map((f) => [f.index.byteStart, f.index.byteEnd, f.features[0].did]);
+  const want = [[3, 13, "did:plc:root"], [picked.index.byteStart, picked.index.byteEnd, "did:plc:picked"]];
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error("facets: " + JSON.stringify(got));
+  if (out.text !== text) throw new Error("text changed");
+  const fenced = "```\n@root.test\n```\n@root.test";
+  const inCode = await focTypedMentions({ text: fenced, facets: [], code: [{ byteStart: 0, byteEnd: 18 }] }, resolve);
+  if (JSON.stringify(inCode.facets.map((f) => [f.index.byteStart, f.index.byteEnd])) !== "[[19,29]]") throw new Error("code block: " + JSON.stringify(inCode.facets));
+  const plain = { text: "no handles here", facets: [] };
+  if ((await focTypedMentions(plain, resolve)) !== plain) throw new Error("plain body not kept");
+  return "typed handles resolved, picked and unresolved left";
+};
+const _focmentiondoctest = function _test_focDocToPost_mention(focDocToPost,focConfig,parseByline) {
+  // focDocToPost needs a schema; the mention round trip with a stub of the
+  // pieces it reads: a doc of one paragraph of text nodes.
+  const link = (href) => ({ type: { name: "link" }, attrs: { href } });
+  const t = (text, marks = []) => ({ isText: true, text, marks });
+  const para = { isTextblock: true, type: { name: "paragraph" }, forEach(f) { this.kids.forEach((k, i) => f(k, 0, i)); },
+    kids: [t("hi "), t("@lark.test", [link(focConfig.bskyProfile + "did:plc:lark")]), t(" and "),
+      t("a site", [link(focConfig.bskyProfile + "did:plc:x")]), t(" \u{1F600} "), t("@x", [link("https://example.com")])] };
+  const doc = { forEach(f) { f(para, 0, 0); } };
+  const out = focDocToPost(doc);
+  if (out.text !== "hi @lark.test and a site \u{1F600} @x") throw new Error("text: " + out.text);
+  const kinds = out.facets.map((f) => f.features[0].$type.split("#")[1] + ":" + (f.features[0].did || f.features[0].uri) + ":" + f.index.byteStart + "-" + f.index.byteEnd);
+  const want = ["mention:did:plc:lark:3-13", "link:" + focConfig.bskyProfile + "did:plc:x:18-24", "link:https://example.com:30-32"];
+  if (JSON.stringify(kinds) !== JSON.stringify(want)) throw new Error("facets: " + JSON.stringify(kinds));
+  if (out.facets[0].$type !== "social.colibri.richtext.facet") throw new Error("facet $type");
+  const block = { type: { name: "code_block" }, textContent: "@root.test" };
+  const two = focDocToPost({ forEach(f) { f(para, 0, 0); f(block, 0, 1); } });
+  const start = new TextEncoder().encode(out.text + "\n\n").length;
+  if (JSON.stringify(two.code) !== JSON.stringify([{ byteStart: start, byteEnd: start + 18 }])) throw new Error("code: " + JSON.stringify(two.code));
+  // A native post that opens with a mention is still its author's.
+  const rec = { did: "did:plc:author", value: { text: "@lark.test hi", facets: [{ index: { byteStart: 0, byteEnd: 10 }, features: [{ $type: "social.colibri.richtext.facet#mention", did: "did:plc:lark" }] }] } };
+  if (parseByline(rec).did !== "did:plc:author") throw new Error("byline did: " + parseByline(rec).did);
+  const bridged = { did: focConfig.botDid, value: { text: "@Tom: hi", facets: [{ index: { byteStart: 0, byteEnd: 4 }, features: [{ $type: "social.colibri.richtext.facet#mention", did: "did:plc:tom" }] }] } };
+  if (parseByline(bridged).did !== "did:plc:tom") throw new Error("bridged byline did: " + parseByline(bridged).did);
+  return "mention link -> #mention facet; byline keeps the author";
+};
+const _focmemberstest = async function _test_focMembers(focConfig,focMembersWith) {
+  // The member records' subjects, with handles from their profiles; one with no
+  // usable handle is left out, and the list is read once.
+  let reads = 0;
+  const list = async (pds, repo, coll) => {
+    reads++;
+    if (pds !== focConfig.communityPds || repo !== focConfig.communityDid || coll !== "social.colibri.member") throw new Error("read " + [pds, repo, coll]);
+    return [{ value: { subject: "did:plc:a" } }, { value: { subject: "did:plc:b" } }, { value: { subject: "did:plc:a" } }, { value: { subject: "did:plc:c" } }, { value: {} }];
+  };
+  const profiles = async (dids) => new Map(dids.map((d) => [d, d === "did:plc:a" ? { did: d, handle: "a.test", displayName: " Ann ", avatar: "https://x/a" }
+    : d === "did:plc:b" ? { did: d, handle: "handle.invalid" } : null]));
+  const members = focMembersWith({ focConfig, focListRecords: list, profiles });
+  const got = await members();
+  await members();
+  if (reads !== 1) throw new Error("reads: " + reads);
+  if (JSON.stringify(got) !== JSON.stringify([{ did: "did:plc:a", handle: "a.test", displayName: "Ann", avatar: "https://x/a" }])) throw new Error(JSON.stringify(got));
+  return "members with handles, read once";
+};
+const _foceditmentiontest = async function _test_focEditMessage_mention(focDocToPost,focConfig,focEditMessageWith) {
+  // An edit of a post with a mention writes the mention once: the editor holds
+  // it as a mark, so the stored facet is not kept beside it. A channel link the
+  // editor does not hold is kept.
+  const sess = { did: "did:plc:author" };
+  const text = "hi @lark.test see #general";
+  const mention = { $type: "social.colibri.richtext.facet", index: { byteStart: 3, byteEnd: 13 }, features: [{ $type: "social.colibri.richtext.facet#mention", did: "did:plc:lark" }] };
+  const chan = { index: { byteStart: 18, byteEnd: 26 }, features: [{ $type: "social.colibri.richtext.facet#channel", channel: "c1" }] };
+  const stored = { text, facets: [mention, chan], channel: "at://c/social.colibri.channel/k", createdAt: "2026-12-18T00:00:00.000Z" };
+  let put = null;
+  const xrpcStub = async (_s, path, init) => {
+    if (path.startsWith("com.atproto.repo.getRecord")) return new Response(JSON.stringify({ cid: "bafyold", value: stored }), { status: 200 });
+    put = JSON.parse(init.body);
+    return new Response(JSON.stringify({ uri: "at://did:plc:author/social.colibri.message/r1", cid: "bafynew" }), { status: 200 });
+  };
+  const link = (href) => ({ type: { name: "link" }, attrs: { href } });
+  const t = (x, marks = []) => ({ isText: true, text: x, marks });
+  const para = { isTextblock: true, type: { name: "paragraph" }, forEach(f) { this.kids.forEach((k, i) => f(k, 0, i)); },
+    kids: [t("hi "), t("@lark.test", [link(focConfig.bskyProfile + "did:plc:lark")]), t(" see #general")] };
+  const doc = { forEach(f) { f(para, 0, 0); } };
+  const echoed = [];
+  const edit = focEditMessageWith({ focDocToPost, ensureScopes: async () => sess, xrpc: xrpcStub, focProfileName: async () => null,
+    focTypedMentions: async (b) => b, focEcho: (rec) => echoed.push(rec) });
+  await edit({ record: { did: sess.did, rkey: "r1", cid: "bafyold" }, doc });
+  if (echoed.length !== 1 || echoed[0].rkey !== "r1") throw new Error("echo: " + JSON.stringify(echoed));
+  const got = put.record.facets.map((f) => f.features[0].$type.split("#")[1] + ":" + f.index.byteStart + "-" + f.index.byteEnd).join();
+  if (got !== "mention:3-13,channel:18-26") throw new Error("facets: " + got);
+  return "mention written once, channel link kept";
+};
+const _focp2d = function _focPostToDoc(focConfig) {
   // The inverse of focDocToPost: a record's {text, facets} -> a ProseMirror doc
   // in the editable-md schema, so an edit opens on what was posted. Blank lines
   // become paragraphs, single newlines hard breaks; bold/italic/code/link facets
-  // become marks. Other facet kinds (mentions, channel links) come back as text.
-  const MARK = { bold: "strong", italic: "em", code: "code", link: "link" };
+  // become marks. A mention over "@…" becomes the link mark focDocToPost reads
+  // as a mention. Other facet kinds (channel links) come back as text.
+  const MARK = { bold: "strong", italic: "em", code: "code", link: "link", mention: "link" };
   return (record, schema) => {
     const text = (record.value && record.value.text) || "";
     const byteAt = new Array(text.length + 1);
@@ -20881,13 +21500,16 @@ const _focp2d = function _focPostToDoc() {
       if (c > 0xffff) { byteAt[i + 1] = byteAt[i]; i += 2; } else i += 1;
     }
     byteAt[text.length] = b;
+    const charAt = (byte) => { const i = byteAt.indexOf(byte); return i < 0 ? text.length : i; };
     const spans = [];
     for (const f of (record.value && record.value.facets) || []) {
       for (const feat of f.features || []) {
         const kind = String(feat.$type || "").split("#")[1];
         const name = MARK[kind];
         if (!name || !schema.marks[name]) continue;
-        spans.push({ s: f.index.byteStart, e: f.index.byteEnd, mark: name === "link" ? schema.marks.link.create({ href: feat.uri }) : schema.marks[name].create() });
+        if (kind === "mention" && !(feat.did && text.slice(charAt(f.index.byteStart)).startsWith("@"))) continue;
+        const href = kind === "mention" ? focConfig.bskyProfile + feat.did : feat.uri;
+        spans.push({ s: f.index.byteStart, e: f.index.byteEnd, mark: name === "link" ? schema.marks.link.create({ href }) : schema.marks[name].create() });
       }
     }
     const marksAt = (i) => spans.filter((sp) => sp.s <= byteAt[i] && byteAt[i] < sp.e).map((sp) => sp.mark);
@@ -20917,14 +21539,14 @@ const _focp2d = function _focPostToDoc() {
     return schema.nodes.doc.create(null, paras);
   };
 };
-const _focedit = function _focEditMessage(focDocToPost,ensureScopes,xrpc,focProfileName) {
+const _foceditwith = function _focEditMessageWith() {return (function _focEditMessage({focDocToPost,ensureScopes,xrpc,focProfileName,focTypedMentions,focEcho}) {
   // Rewrites one of the signed-in member's own messages in place: same rkey,
   // every field but text and facets kept from the stored record, and the
   // `edited: true` the forward bridge writes for a Slack edit. The reverse
   // bridge sees the update commit on Jetstream and edits the Slack copy.
   const COLL = "social.colibri.message";
   return async ({ record, doc }) => {
-    const body = focDocToPost(doc);
+    const body = await focTypedMentions(focDocToPost(doc));
     if (!body.text.trim()) throw new Error("Nothing to save");
     const sess = await ensureScopes(["repo:" + COLL]);
     if (!record || record.did !== sess.did) throw new Error("Only messages in your own repo can be edited");
@@ -20934,15 +21556,18 @@ const _focedit = function _focEditMessage(focDocToPost,ensureScopes,xrpc,focProf
     if (!got.ok) throw new Error("getRecord " + got.status + " " + (await got.text().catch(() => "")).slice(0, 300));
     const cur = await got.json();
     if (record.cid && cur.cid !== record.cid) throw stale();
-    // The editor only holds bold/italic/code/link. Any other facet (a mention, a
-    // channel link) is kept where its covered text still appears unchanged.
+    // The editor holds bold/italic/code/link and mentions over "@…". Any other
+    // facet (a channel link, a mention over other text) is kept where its covered
+    // text still appears unchanged.
     const enc = new window.TextEncoder(), dec = new window.TextDecoder();
     const oldBytes = enc.encode(cur.value.text || ""), newText = body.text;
     const MARKS = new Set(["bold", "italic", "code", "link"]);
+    const held = (f, x) => MARKS.has(String(x.$type || "").split("#")[1]) ||
+      (String(x.$type || "").endsWith("#mention") && x.did && dec.decode(oldBytes.slice(f.index.byteStart, f.index.byteEnd)).startsWith("@"));
     const taken = new Set();
     const kept = [];
     for (const f of cur.value.facets || []) {
-      if ((f.features || []).every((x) => MARKS.has(String(x.$type || "").split("#")[1]))) continue;
+      if ((f.features || []).every((x) => held(f, x))) continue;
       const span = dec.decode(oldBytes.slice(f.index.byteStart, f.index.byteEnd));
       let from = 0, at = -1;
       while ((at = newText.indexOf(span, from)) >= 0 && taken.has(at)) from = at + 1;
@@ -20969,12 +21594,11 @@ const _focedit = function _focEditMessage(focDocToPost,ensureScopes,xrpc,focProf
       const name = await focProfileName(sess.did).catch(() => null);
       if (name) echo.authorName = name;
     }
-    window.__focOutbox = window.__focOutbox || [];
-    window.__focOutbox.push(echo);
-    if (window.__focWake) window.__focWake();
+    focEcho(echo);
     return { uri: out.uri, cid: out.cid, rkey: record.rkey };
   };
-};
+});};
+const _focedit = function _focEditMessage(focDocToPost,ensureScopes,xrpc,focProfileName,focTypedMentions,focEcho,focEditMessageWith) {return focEditMessageWith({focDocToPost,ensureScopes,xrpc,focProfileName,focTypedMentions,focEcho});};
 
 export default function define(runtime, observer) {
   const main = runtime.module();
@@ -21044,10 +21668,29 @@ export default function define(runtime, observer) {
   main.define("currentSession", ["module @tomlarkworthy/at-login", "@variable"], (_, v) => v.import("currentSession", _));  
   main.define("xrpc", ["module @tomlarkworthy/at-login", "@variable"], (_, v) => v.import("xrpc", _));  
   main.define("ensureScopes", ["module @tomlarkworthy/at-login", "@variable"], (_, v) => v.import("ensureScopes", _));  
-  $def("_19qgt1t", "focDocToPost", [], _19qgt1t);  
-  $def("_2w4gjy", "focPostMessage", ["focDocToPost","ensureScopes","focConfig","xrpc","focProfileName"], _2w4gjy);  
-  $def("_focp2d", "focPostToDoc", [], _focp2d);  
-  $def("_focedit", "focEditMessage", ["focDocToPost","ensureScopes","xrpc","focProfileName"], _focedit);
+  $def("_19qgt1t", "focDocToPost", ["focConfig"], _19qgt1t);  
+  $def("_focuploadwith", "focUploadBlobWith", [], _focuploadwith);
+  $def("_focupload", "focUploadBlob", ["xrpc","focUploadBlobWith"], _focupload);
+  $def("_focmsgrecord", "focMessageRecord", [], _focmsgrecord);
+  $def("_focmsgrecordtest", "test_focMessageRecord", ["focMessageRecord"], _focmsgrecordtest);
+  $def("_focbloburltest", "test_blobUrl_author", ["blobUrl","focConfig"], _focbloburltest);
+  $def("_focposttest", "test_focPostMessage_image", ["focDocToPost","focConfig","focMessageRecord","focPostMessageWith","focUploadBlobWith"], _focposttest);
+  $def("_focecho", "focEcho", [], _focecho);
+  $def("_2w4gjywith", "focPostMessageWith", [], _2w4gjywith);
+  $def("_2w4gjy", "focPostMessage", ["focDocToPost","ensureScopes","focConfig","xrpc","focProfileName","focUploadBlob","focMessageRecord","focTypedMentions","focEcho","focPostMessageWith"], _2w4gjy);  
+  $def("_focp2d", "focPostToDoc", ["focConfig"], _focp2d);  
+  $def("_foceditwith", "focEditMessageWith", [], _foceditwith);
+  $def("_focedit", "focEditMessage", ["focDocToPost","ensureScopes","xrpc","focProfileName","focTypedMentions","focEcho","focEditMessageWith"], _focedit);
+  $def("_focmemberswith", "focMembersWith", [], _focmemberswith);
+  $def("_focmembers", "focMembers", ["focConfig","focListRecords","profiles","focMembersWith"], _focmembers);
+  $def("_focmentionmatches", "focMentionMatches", [], _focmentionmatches);
+  $def("_focmentionmatchestest", "test_focMentionMatches", ["focMentionMatches"], _focmentionmatchestest);
+  $def("_focresolvehandle", "focResolveHandle", [], _focresolvehandle);
+  $def("_foctypedmentions", "focTypedMentions", ["focResolveHandle"], _foctypedmentions);
+  $def("_foctypedmentionstest", "test_focTypedMentions", ["focTypedMentions"], _foctypedmentionstest);
+  $def("_focmemberstest", "test_focMembers", ["focConfig","focMembersWith"], _focmemberstest);
+  $def("_foceditmentiontest", "test_focEditMessage_mention", ["focDocToPost","focConfig","focEditMessageWith"], _foceditmentiontest);
+  $def("_focmentiondoctest", "test_focDocToPost_mention", ["focDocToPost","focConfig","parseByline"], _focmentiondoctest);
   return main;
 }</script><!--/-->
 
@@ -37619,6 +38262,7 @@ Two auth paths share the same output shape:
 
 Helpers:
 
+- \`signInRefused\` — a message, or \`null\`. On a \`*.sandbox-lopecode.com\` page, which runs a notebook opened for editing, it is set: the widget shows it in place of the form, and \`startOAuth\`, \`createAppPasswordSession\` (with or without \`persist\`) and \`storage.save\` throw it. \`signInRefusedAt(hostname)\` is the same rule for any host.
 - \`xrpc(session, path, init)\` — authenticated fetch (Bearer or DPoP, picked from \`session.authType\`) with refresh-on-401.
 - \`parseHandleInput(text)\` — what the handle box runs on every keystroke. Strips \`@\`, pasted bidi marks and \`bsky.app/profile/\` URLs, lowercases (the auth server matches \`login_hint\` verbatim), and returns a message for an email address, and a one-click suggestion for \`alice@bsky\` → \`alice.bsky.social\` or a bare \`alice\`. Cases: \`test_parseHandleInput\`.
 - \`searchActors(q, signal)\` — handle autocomplete from \`public.api.bsky.app\` \`app.bsky.actor.searchActorsTypeahead\`, the host \`resolvePds\` already uses. Returns \`[]\` offline. Picking a suggestion passes its DID to \`startOAuth\`, skipping handle resolution.
@@ -37638,7 +38282,7 @@ loginWidget({
 })
 \`\`\``
 )};
-const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession)
+const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession,signInRefused)
 {
     // Compact, popover-based login surface.
     //   - signed-out rest:  32px [● sign in ▾] button → click opens popover form
@@ -37655,6 +38299,11 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
     };
     return ({label = 'sign in', title = 'sign in · atproto', submit = 'Continue with OAuth', note = 'DID, then bounces to your PDS.', signIn, password = !signIn} = {}) => {
         const root = document.createElement('div');
+        if (signInRefused) { // no form where no sign-in may be made
+            root.textContent = signInRefused;
+            root.style.cssText = 'font:12px/1.4 ui-monospace,monospace;opacity:.75;max-width:32em';
+            return root;
+        }
         root.style.cssText = 'position:relative;display:inline-block;font:14px Inter Tight,system-ui,sans-serif';
         const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         const rest = document.createElement('button');
@@ -38290,9 +38939,13 @@ const _12tjl53 = function _xrpc(dpopKeyStore,storage,dpopFetch,URLSearchParams,O
         return callOnce(session.accessJwt);
     };
 };
-const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch)
+const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch,signInRefused)
 {
     return async (handle, opts = {}) => {
+        if (signInRefused) {
+            try { opts.popup?.close(); } catch {}
+            throw new Error(signInRefused);
+        }
         if (!handle)
             throw new Error('Handle required for OAuth login');
         // Lowercase: the auth server matches login_hint against its accounts verbatim.
@@ -38666,7 +39319,22 @@ const _1gzy5x4 = function _OAUTH(){return(
 const _1ham9hq = function _SESSION_KEY(){return(
 'atproto.session.v1'
 )};
-const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
+const _atlsra = function _signInRefusedAt() {return(
+// A *.sandbox-lopecode.com page runs a notebook opened for editing: no sign-in is made or kept beside it.
+(hostname) => /\.sandbox-lopecode\.com$/.test(String(hostname).toLowerCase().replace(/\.$/, "")) ? "Sign-in is not offered on a sandbox-lopecode.com page, which runs a notebook opened for editing. Sign in on lopecode.com." : null
+)};
+const _atlsir = function _signInRefused(signInRefusedAt) {return(
+signInRefusedAt(globalThis.location?.hostname ?? "") // not the location builtin: at-login also runs headless (CI publish), where it is absent
+)};
+const _atltsr = function _test_signInRefused_on_a_sandbox_page_only(signInRefusedAt)
+{
+    for (const h of ["k3x7q2m4abcde.sandbox-lopecode.com", "K3X7Q2M4ABCDE.SANDBOX-LOPECODE.COM", "a.sandbox-lopecode.com."])
+        if (!signInRefusedAt(h)) throw new Error("not refused on " + h);
+    for (const h of ["lopecode.com", "larkworthy-bsky-social.lopecode.com", "localhost", "", "sandbox-lopecode.com.evil.test", "notsandbox-lopecode.com"])
+        if (signInRefusedAt(h)) throw new Error("refused on " + h);
+    return "3 refused, 6 offered";
+};
+const _1ezww3k = function _storage(safeStorage,SESSION_KEY,signInRefused)
 {
     return {
         // safeStorage is the renamed import from @mbostock/safe-local-storage —
@@ -38713,6 +39381,7 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
             return null;
         },
         save(session) {
+            if (signInRefused) throw new Error(signInRefused);
             safeStorage.setItem(SESSION_KEY, JSON.stringify(session));
         },
         // The last handle that signed in. Kept apart from the session so
@@ -38740,8 +39409,9 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
     };
 };
 
-const _apwsess = function _createAppPasswordSession(resolvePds,fetch,storage) {return(
+const _apwsess = function _createAppPasswordSession(resolvePds,fetch,storage,signInRefused) {return(
 async ({ identifier, password, persist = false } = {}) => {
+    if (signInRefused) throw new Error(signInRefused);
     // Headless/app-password login: builds the same session shape the widget
     // does. authType is load-bearing \u2014 xrpc branches on !== 'oauth'.
     if (!identifier || !password)
@@ -38957,7 +39627,7 @@ export default function define(runtime, observer) {
   $def("_1ujqe0h", null, ["md"], _1ujqe0h);  
   $def("_sx6x0d", "loginWidgetView", ["loginWidget"], _sx6x0d);  
   $def("_5tv5gg", null, ["md"], _5tv5gg);  
-  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession"], _1rwo1qo);  
+  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession","signInRefused"], _1rwo1qo);  
   $def("_154siwy", "session", ["currentSession"], _154siwy);  
   $def("_y11tdh", "initial currentSession", ["storage"], _y11tdh);  
   $def("_1ct4sk5", "mutable currentSession", ["Mutable","initial currentSession"], _1ct4sk5);  
@@ -38965,7 +39635,7 @@ export default function define(runtime, observer) {
   $def("_1rr72v2", null, ["md"], _1rr72v2);  
   $def("_h9oife", null, ["currentSession","htl","Inputs","ensureScopes"], _h9oife);  
   $def("_12tjl53", "xrpc", ["dpopKeyStore","storage","dpopFetch","URLSearchParams","OAUTH","mutable currentSession"], _12tjl53);  
-  $def("_1kwp0ps", "startOAuth", ["resolvePds","discoverAuthServer","dpopKeyStore","pkce","base64url","OAUTH","URLSearchParams","dpopFetch"], _1kwp0ps);  
+  $def("_1kwp0ps", "startOAuth", ["resolvePds","discoverAuthServer","dpopKeyStore","pkce","base64url","OAUTH","URLSearchParams","dpopFetch","signInRefused"], _1kwp0ps);  
   $def("_1f7wrv0", "ensureScopes", ["currentSession","startOAuth","storage","mutable currentSession"], _1f7wrv0);  
   $def("_1btf4wd", "discoverAuthServer", [], _1btf4wd);  
   $def("_wk6fyi", "dpopFetch", ["makeDPoP"], _wk6fyi);  
@@ -38975,8 +39645,11 @@ export default function define(runtime, observer) {
   $def("_xhwjxa", "base64url", [], _xhwjxa);  
   $def("_1gzy5x4", "OAUTH", [], _1gzy5x4);  
   $def("_1ham9hq", "SESSION_KEY", [], _1ham9hq);  
-  $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY"], _1ezww3k);
-  $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage"], _apwsess);  
+  $def("_atlsra", "signInRefusedAt", [], _atlsra);
+  $def("_atlsir", "signInRefused", ["signInRefusedAt"], _atlsir);
+  $def("_atltsr", "test_signInRefused_on_a_sandbox_page_only", ["signInRefusedAt"], _atltsr);
+  $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY","signInRefused"], _1ezww3k);
+  $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage","signInRefused"], _apwsess);  
   $def("_parsehdl", "parseHandleInput", [], _parsehdl);
   $def("_srchact", "searchActors", [], _srchact);
   $def("_loginerr", "describeLoginError", [], _loginerr);
@@ -43209,7 +43882,9 @@ We also want to capture any future changes and save them for git. We have to be 
    tag definition with provenance (historical timestamp, source: git)
 3. Scan git message history to figure out the git sourced change log (including historical timestamps).
 4. *add a listener for *new changes* made to the runtime
-   - on change, commit to git, if it did not come from git`
+   - on change, commit to git, if it did not come from git
+
+A module can load after boot, as a notebook opened into the page does. Its changes are recorded under its name, and they are replayed when it appears: replay runs again whenever a module is added, for the new modules only. A change whose module never appears on the page is not replayed and stays in the history; it is not put into another module.`
 )};
 const _i8mm9n = function _10(md){return(
 md`## Persistent Variable IDs
@@ -43454,17 +44129,18 @@ class GitEntry {
 const _yngfrp = function _replay_pid_map(){return(
 new Map()
 )};
-const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
+const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils,liveModules){return(
 async function replayGitEntries(gitEntries, {
   defaultModule = 'main',
   target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules]) // the live map first: it has modules loaded after boot
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
     const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
@@ -43473,6 +44149,14 @@ async function replayGitEntries(gitEntries, {
         variable: existing,
         created: false,
         module: null
+      };
+    // a module loaded after boot (an opened notebook) is not here yet: wait for the replay that runs when it is, rather than file its cell elsewhere
+    if (moduleName !== defaultModule && !moduleByName.has(moduleName) && modules instanceof Map && target === runtime)
+      return {
+        variable: null,
+        created: false,
+        module: null,
+        reason: 'module not loaded'
       };
     const mod = moduleByName.get(moduleName) ?? defaultRuntimeModule;
     if (!mod)
@@ -43643,7 +44327,7 @@ async function replayGitEntries(gitEntries, {
 }
 )};
 const _7hpmkx = function _replayGitCommits(config,parseGitMessage,moduleBaseHash,GitEntry,replayGitEntries){return(
-async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first'} = {}) {
+async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first', only = null} = {}) {
   const list = Array.isArray(commits) ? commits : [];
   const ordered = order === 'newest-first' ? list.slice() : order === 'oldest-first' ? list.slice().reverse() : list.slice();
   const entries = [];
@@ -43669,6 +44353,8 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
     const ts = tsSec == null ? null : tsSec * 1000;
     for (const p of byPid.values()) {
       const moduleName = p.module ?? 'main';
+      if (only && !only.has(moduleName))
+        continue;
       if (baseHashes && baseHashes[moduleName]) {
         const currentHash = moduleBaseHash(moduleName);
         if (!currentHash || currentHash !== baseHashes[moduleName]) {
@@ -43695,14 +44381,24 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
   return replayGitEntries(entries);
 }
 )};
-const _1ail6g2 = function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits)
+const _1ail6g2 = async function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits,currentModules,replayedModules)
 {
   if (isOnObservableCom())
     return [];
   // doesn't work on Observablehq
   modules;
-  return replayGitCommits(relevant_git_commits, { order: 'oldest-first' });
+  // runs again when a module is added (an opened notebook): replay only modules not replayed before, since a replay redefines every cell it names.
+  // Marked before the await, so a run that starts while this one is busy does not replay them again.
+  const only = new Set([...currentModules.values()].map(m => m?.name).filter(name => name && !replayedModules.has(name)));
+  if (only.size === 0)
+    return [];
+  for (const name of only)
+    replayedModules.add(name);
+  return replayGitCommits(relevant_git_commits, { order: 'oldest-first', only });
 };
+const _lchrpm = function _replayedModules(){return(
+new Set()
+)};
 const _1rm7oy4 = function _21(md){return(
 md`## IndexDB State Explorer`
 )};
@@ -44462,6 +45158,18 @@ const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEnt
   }
   return 'unnamed';
 };
+const _lchtwm = async function _test_replay_waits_for_a_module_that_is_not_loaded(GitEntry,replayGitEntries,runtime)
+{
+  // a cell of a module that is not on the page yet is not made in another module
+  const pid = '_t' + Math.random().toString(36).slice(2), before = runtime._variables.size;
+  const entry = Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/not-loaded-' + pid }),
+    { __loaded: { _name: 'stray', _inputs: [], _definition: "() => 'stray'" } });
+  const [result] = await replayGitEntries([entry]);
+  const made = [...runtime._variables].filter((v) => v.pid === pid);
+  for (const v of made) v.delete();
+  if (result.ok || made.length) throw new Error(`replayed into another module: ${ JSON.stringify(result) }, ${ made.length } made`);
+  return result.reason;
+};
 const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
 {
   const target = new runtime.constructor(), v = target.module().variable();
@@ -44580,7 +45288,7 @@ const _qu2y2k = function _historyUtils(){return(
   }
 }
 )};
-const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation)
+const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation,liveModules)
 {
   // scan the runtime for things that were loaded before we attached the hook
   if (!this) {
@@ -44612,7 +45320,7 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
       return;
     const pid = persistentId(v);
     const module = v._module;
-    const moduleName = modules.get(module)?.name || 'unknown';
+    const moduleName = (liveModules.value.get(module) ?? modules.get(module))?.name || [...(runtime.mains ?? [])].find(([, m]) => m === module)?.[0] || 'unknown'; // a module loaded after boot is in the live map, or a main before the map catches up
     const prov = inferProvenance(variable, previous);
     const source = prov?.source ?? 'runtime';
     // playback replays existing history; never record it as a fresh change
@@ -45119,13 +45827,14 @@ const _sjnusq = function _playback(history,html,applyHistoryState,Event,invalida
   return form;
 };
 const _x7pc8l = (G, _) => G.input(_);
-const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils)
+const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils,liveModules)
 {
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules])
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultMod = moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   // Reconstruct notebook state after the first `index` recorded changes, from the
   // history log + initial_state base snapshots. Entries carry no `previous` field,
@@ -45165,7 +45874,8 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       if (!snap)
         continue;
       if (!v) {
-        const mod = moduleByName.get((last ?? first)?.module ?? 'main') ?? defaultMod;
+        const named = (last ?? first)?.module;
+        const mod = named && named !== 'main' && named !== 'unknown' ? moduleByName.get(named) : defaultMod; // a module not on the page is skipped, not filled into another
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
@@ -45222,9 +45932,10 @@ export default function define(runtime, observer) {
   $def("_1j8x1tu", "parseGitMessage", [], _1j8x1tu);  
   $def("_1r7lx5s", "GitEntry", ["ensure_repo","git","fs"], _1r7lx5s);  
   $def("_yngfrp", "replay_pid_map", [], _yngfrp);  
-  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils"], _19c2k49);  
+  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils","viewof currentModules"], _19c2k49);  
   $def("_7hpmkx", "replayGitCommits", ["config","parseGitMessage","moduleBaseHash","GitEntry","replayGitEntries"], _7hpmkx);  
-  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits"], _1ail6g2);  
+  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits","currentModules","replayedModules"], _1ail6g2);
+  $def("_lchrpm", "replayedModules", [], _lchrpm);  
   $def("_1rm7oy4", null, ["md"], _1rm7oy4);  
   $def("_m77twl", null, ["Inputs","exportToZip","fs","config","getCompactISODate"], _m77twl);  
   $def("_1ax2z4b", "repos", ["listRepos"], _1ax2z4b);  
@@ -45260,11 +45971,12 @@ export default function define(runtime, observer) {
   $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
   $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
   $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtwm", "test_replay_waits_for_a_module_that_is_not_loaded", ["GitEntry","replayGitEntries","runtime"], _lchtwm);
   $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
   $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
   $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
-  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
+  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation","viewof currentModules"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
   $def("_ztvqq8", null, ["md"], _ztvqq8);  
   $def("_1klmxot", "commit_watermarks", [], _1klmxot);  
@@ -45303,10 +46015,12 @@ export default function define(runtime, observer) {
   main.define("git", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("git", _));  
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
-  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
+  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));
+  main.define("viewof currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("viewof currentModules", _));
+  main.define("currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("currentModules", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
-  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  
+  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils","viewof currentModules"], _ncb8n9);  
   $def("_v5cr66", "playback_suspend", [], _v5cr66);
   return main;
 }</script><!--/-->
