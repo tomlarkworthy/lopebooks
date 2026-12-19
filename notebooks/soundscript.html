@@ -21746,7 +21746,7 @@ const _sssweep_0 = function _ss_sweep(ss_moduleName,ss_engineSessions,ss_runtime
   }
   soundscript.sweep(values, keys, eventKeys);
 });};
-const _ss45_0 = function _ss_lifecycle(ss_isSs,ss_wait,ss_sweep,soundscript,ss_language,ss_outside,ss_engineSessions,queueMicrotask,ss_instances,ss_deleted,onCodeChange,runtime,ss_moduleName,ss_keyOf,invalidation) {
+const _ss45_0 = function _ss_lifecycle(ss_isSs,ss_wait,ss_sweep,soundscript,ss_language,ss_outside,ss_engineSessions,queueMicrotask,ss_deleted,ss_instances,onCodeChange,runtime,ss_moduleName,ss_keyOf,invalidation) {
   // onCodeChange diffs snapshots: a variable added and deleted between two gives no event; settle recompiles all.
   // sweep stops orphan listeners and events: the runtime does not resolve a deleted variable invalidation.
   const isSs = ss_isSs;
@@ -21779,6 +21779,8 @@ const _ss45_0 = function _ss_lifecycle(ss_isSs,ss_wait,ss_sweep,soundscript,ss_l
     if (variable) { if (previous && seen?.get(variable)?._definition === variable._definition) return; seen?.set(variable, snap(variable)); }
     else seen?.delete(previous.variable);
     const module = variable?._module ?? previous?._module;
+    // meta: a module the meta layer manages has one writer, its install; outside writes are not recompiled here
+    { const meta = ss_language.route.of?.(module); if (meta && meta.owns(module)) { if (variable === null) ss_deleted(previous.variable); meta.outside(module, { variable, previous }); return; } }
     // A redefined cell (also a JavaScript cell given or losing /** pure */) may change the module's record.
     if (variable && previous && module && !ss_instances.has(module)) redefined.add(module);
     // A cell in another language added, deleted or renamed changes what its SoundScript readers check against.
@@ -22031,22 +22033,32 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     const want = [...new Set(defs.flatMap((d) => d.inputs))].filter((i) => RUNTIME.has(i) && !defined(module, i));
     if (!want.length) return;
     const fns = await realize(want.map((i) => `(_, v) => v.import(${JSON.stringify(RUNTIME.get(i))}, ${JSON.stringify(i)}, _)`), runtime);
+    // the caller's install was stopped while realize waited: nothing is made
+    if (tx?.live && !tx.live()) return;
     // a module with no name (a test's, a probe's) is not in the page's module map: its MV holds the runtime module
     // else the map finds no import cell to place (module-map's "error building module dependancy map")
     const mv = ss_moduleName(module).startsWith("~") ? () => ss_runtimeModule : ss_module._scope.get(MV)._definition;
     // made first, then recorded: tx?.made.push(f()) would not call f when there is no transaction (a recompile)
-    const made = [...(defined(module, MV) ? [] : [module.variable().define(MV, [], mv)]), ...want.map((i, k) => module.variable().define(i, [MV, "@variable"], fns[k]))];
-    want.forEach((i, k) => ss_sent.importing.set(made.at(k - want.length), { from: "@tomlarkworthy/soundscript-runtime", remote: RUNTIME.get(i) }));
+    // checked again after the await: an overlapping call on this module may have defined some of them meanwhile
+    const mvMade = defined(module, MV) ? [] : [module.variable().define(MV, [], mv)];
+    const fresh = want.flatMap((i, k) => (defined(module, i) ? [] : [[i, module.variable().define(i, [MV, "@variable"], fns[k])]]));
+    const made = [...mvMade, ...fresh.map(([, v]) => v)];
+    fresh.forEach(([i, v]) => ss_sent.importing.set(v, { from: "@tomlarkworthy/soundscript-runtime", remote: RUNTIME.get(i) }));
     tx?.made.push(...made);
   };
   // others [{module, batches}]: the readers of module in other modules, defined in the same synchronous step
   // defineAll only defines on the page: ss_sent tells the engines (its difference, one message a module)
   const defineAll = async (module, batches, tx = null, afterFirst = null, others = []) => {
+    // tx.live(): asked after each await that comes before a variable is made; false (the module was disposed or given a name meanwhile) defines nothing
+    const stopped = () => !!tx?.live && !tx.live();
     await importInputs(module, batches.flatMap((b) => b.defs), tx);
-    for (const o of others) await importInputs(o.module, o.batches.flatMap((b) => b.defs), tx);
+    if (stopped()) return null;
+    for (const o of others) { await importInputs(o.module, o.batches.flatMap((b) => b.defs), tx); if (stopped()) return null; }
     const all = await realize([...batches, ...others.flatMap((o) => o.batches)].flatMap((b) => b.defs.map((d) => d.definition)), runtime);
+    if (stopped()) return null;
     // an apply checked module's instantiators, and readers defined with an edit are checked by it: ss_sent holds neither
-    if (tx !== null) ss_sent.checked.add(module);
+    // meta's recheck (tx.recompile) is held as the core's recompile is
+    if (tx !== null && !tx.recompile) ss_sent.checked.add(module);
     for (const o of others) ss_sent.checked.add(o.module);
     let k = 0;
     const freed = [];
@@ -22092,7 +22104,8 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
       return v;
     });
     // placed before the old variables go, since a deleted anchor has no position
-    if (anchor && fresh.length) {
+    // meta: a deleted anchor (an outside delete came before this write) has no position: the new ones stay last
+    if (anchor && fresh.length && runtime._variables.has(anchor)) {
       let at = [...runtime._variables].indexOf(anchor) + 1;
       for (const v of fresh) repositionSetElement(runtime._variables, v, at++);
     }
@@ -22190,7 +22203,11 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   // stores the edit whatever its verdict; no cell name: not stored (undefined); another cell's name: "<name> (2)"
   // a cell the checker rejects compiles to a definition that raises its messages
   // every other cell whose compiled form the edit changes is compiled again (accepted state or Events generator)
+  // meta: a module the meta layer manages takes its edits through route.of(module).apply (@tomlarkworthy/soundscript-meta)
+  const route = { of: null };
   const applyNow = async (source, variables = [], cell) => {
+    const routed = route.of?.(moduleOf(variables, cell));
+    if (routed) return routed.apply(source, variables, cell);
     const W = await applyInWorker(source, variables, cell);
     const { P, r } = W ?? checkWith(source, variables, cell, "apply on this thread"), stamp = ss_memoStamp();
     count(P.module, "apply", W ? "worker" : "main");
@@ -22288,6 +22305,9 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
   // a module marked at a recompile fixpoint for its current key: a settle of it compiles nothing
   const atFixpoint = (module) => !!ss_outside.current(module)?.fixed;
   const recompileNow = async (module, skip, settling = false) => {
+    // a module the meta layer manages has one writer, its install: what the module checks against changed, so meta checks it
+    // again; settle waits for that (ss_sent's gate sends an instantiated module's edit once its instantiators are settled)
+    { const meta = route.of?.(module); if (meta && meta.owns(module)) { count(module, "recompile", "skipped"); await meta.recheck?.(module); return 0; } }
     // a held checker or runtime is compiled once the verdict is known: a check here takes the page thread ~7 s
     if (ss_sent.lint.holding?.() && (module === ss_checkerModule || module === ss_runtimeModule)) { ss_sent.lint.afterHold(() => settle(module).catch((e) => console.error(e))); count(module, "recompile", "skipped"); return 0; }
     // a module that instantiates the checker before any worker check gave its record waits (exportsLanded)
@@ -22548,6 +22568,8 @@ const _ss46_0 = function _ss_language(ss_isSs,ss_keyOf,soundscript,ss_moduleCell
     inspect,
     apply,
     moves: () => moves,
+    route,
+    meta: { defineAll, same, family, ownKey, moduleOf },
     busy: () => moves % 2 === 1,
     faults,
     tuning,
@@ -23194,6 +23216,78 @@ const _ss70_0 = async function _test_ss_deleted_state_is_not_inherited(ss_tests_
     return "deletedKept set to 7 and deleted outside apply, with a twin alive: a new deletedKept starts at 0";
   } finally { K.dispose(); }
 };
+const _ss70c_0 = async function _test_ss_stopped_install_defines_nothing(ss_tests_on,runtime,ss_language) {
+  ss_tests_on;
+  // tx.live() is the caller's word that its install still stands (ss_language.meta, for a layer that owns a module).
+  // False after the first await: defineAll returns null and makes no variable. True: the same call defines the cell.
+  const m = runtime.module(), defs = [{ name: "stoppedProbe", inputs: [], definition: "() => 7" }];
+  try {
+    const dead = { made: [], doomed: [], live: () => false };
+    const out = await ss_language.meta.defineAll(m, [{ defs, old: new Set(), anchor: null }], dead);
+    if (out !== null || m._scope.has("stoppedProbe") || dead.made.length) throw new Error(`stopped: returned ${out === null ? "null" : "variables"}, defined ${m._scope.has("stoppedProbe")}, made ${dead.made.length}`);
+    const alive = { made: [], doomed: [], live: () => true };
+    await ss_language.meta.defineAll(m, [{ defs, old: new Set(), anchor: null }], alive);
+    const value = await m.value("stoppedProbe");
+    if (value !== 7 || alive.made.length !== 1) throw new Error(`live: value ${value}, made ${alive.made.length}`);
+    return "a stopped install returned null and made nothing; a live one defined the cell";
+  } finally {
+    for (const v of [...runtime._variables]) if (v._module === m) v.delete();
+  }
+};
+const _ss70d_0 = async function _test_ss_deleted_anchor_leaves_new_cells_last(ss_tests_on,runtime,ss_language) {
+  ss_tests_on;
+  // A new cell goes after its anchor. An anchor deleted before the write has no position: the new cell stays where the
+  // Runtime made it, after the module's other cells, and is not moved to the front of the Runtime's list.
+  const m = runtime.module();
+  try {
+    const gone = m.variable({}).define("anchorGone", [], () => 1), kept = m.variable({}).define("anchorKept", [], () => 2);
+    gone.delete();
+    const [[made]] = await ss_language.meta.defineAll(m, [{ defs: [{ name: "afterGone", inputs: [], definition: "() => 3" }], old: new Set(), anchor: gone }]);
+    const order = [...runtime._variables], at = order.indexOf(made), keptAt = order.indexOf(kept);
+    if (at < 0 || at < keptAt) throw new Error(`the new cell is at ${at} of ${order.length}; the module's kept cell is at ${keptAt}`);
+    const [[placed]] = await ss_language.meta.defineAll(m, [{ defs: [{ name: "afterKept", inputs: [], definition: "() => 4" }], old: new Set(), anchor: kept }]);
+    const now = [...runtime._variables];
+    if (now.indexOf(placed) !== now.indexOf(kept) + 1) throw new Error(`with a live anchor at ${now.indexOf(kept)} the new cell is at ${now.indexOf(placed)}`);
+    return "deleted anchor: the new cell stayed after the module's cells; live anchor: the new cell is next after it";
+  } finally {
+    for (const v of [...runtime._variables]) if (v._module === m) v.delete();
+  }
+};
+const _ss70b_0 = async function _test_ss_sweep_keeps_a_listener_until_its_variable_goes(ss_tests_on,runtime,soundscript,ss_language,ss_sweep) {
+  ss_tests_on;
+  // A listener cell's run attaches its listener, and the runtime assigns the value some microtasks later. Two sweeps in
+  // that gap, as a page with many SoundScript changes makes, must not end it. Once the variable is deleted with no
+  // release (a deletion between two onCodeChange snapshots is not reported), sweeps end it.
+  const made = [];
+  const frames = async (f) => { for (let i = 0; i < 600 && !(await f()); i++) await new Promise((r) => requestAnimationFrame(r)); return f(); };
+  try {
+    const m = runtime.module();
+    made.push(m);
+    m.define(soundscript.INPUTS.rejected, [], () => soundscript.rejected);
+    for (const t of [
+      "const swCount = (): StateCell<number> => state(0);",
+      "const swTick = (swCount: State<number>) => action((n: number) => swCount.update((c) => c + n));",
+      "const swTicks = function* () { while (true) yield 1; };",
+      "const swOn = (swTicks: Events<number>, swTick: Action<[number]>) => on(swTicks, swTick);",
+    ]) if (await ss_language.apply(t, [], { module: { module: m } }) === undefined) throw new Error(`not stored: ${t}`);
+    let sweptInGap = 0;
+    const listenVar = m._scope.get(soundscript.INPUTS.listen);
+    if (!listenVar) throw new Error(`apply defined no ${soundscript.INPUTS.listen} in the module`);
+    listenVar.define(soundscript.INPUTS.listen, [], () => (...a) => { const l = soundscript.listen(...a); ss_sweep(); ss_sweep(); sweptInGap += 2; return l; });
+    const h = await m.value("swTicks");
+    await m.value("swOn");
+    const counted = await frames(async () => (await m.value("swCount")) >= 3);
+    const during = soundscript.running([h]);
+    if (sweptInGap < 2 || !counted || during !== 1) throw new Error(`after ${sweptInGap} sweeps before the value landed: ${during} listeners, swCount ${await m.value("swCount")}`);
+    m._scope.get("swOn").delete();
+    for (let i = 0; i < 3; i++) ss_sweep();
+    const after = soundscript.running([h]);
+    if (after !== 0) throw new Error(`swOn deleted with no release: ${after} listeners after 3 sweeps`);
+    return `${sweptInGap} sweeps before the value landed: the listener stayed and swCount reached 3; deleted with no release: 3 sweeps ended it`;
+  } finally {
+    for (const m of made) for (const v of [...runtime._variables]) if (v._module === m) { soundscript.release(v._value); v.delete(); }
+  }
+};
 const _raw_test_ss_ref_handle = async function _test_ss_ref_handle(ss_tests_on,ss_instance,ss_module) { if (ss_tests_on !== true) throw new Error("the tests are off"); let end; const done = new Promise((r) => (end = r)); try { const inst = await ss_instance(ss_module, done); const changed = async (n, from) => { for (let i = 0; i < 600; i++) { const v = await inst.value(n); if (v !== from) return v; await new Promise((r) => requestAnimationFrame(r)); } throw new Error(`${n} stayed ${from} for 600 frames`); }; const [bump, reset] = await Promise.all([inst.value("bump"), inst.value("reset")]); const v0 = await inst.value("tally"); bump(); const v1 = await changed("tally", v0); reset(); const v2 = await changed("tally", v1); if (v1 !== v0 + 1 || v2 !== 0) throw new Error(`${v0} -> ${v1} -> ${v2}`); return `${v0} -> ${v1} -> ${v2}`; } finally { end(); } };
 const _sssweepinst_0 = async function _test_ss_sweep_holds_an_instance_while_its_cell_lives(ss_tests_on,ss_scratch,soundscript,ss_runtimeModule,ss_sweep) {
   ss_tests_on;
@@ -23810,7 +23904,7 @@ export default function define(runtime, observer) {
   $def("_ss43_0", "ss_deleted", ["soundscript"], _ss43_0);
   $def("_ss44_0", "ss_instance", ["ss_pageVars","ss_isSs","realize","runtime","ss_instances","ss_moduleName","soundscript","observe","ss_deleted"], _ss44_0);
   $def("_sssweep_0", "ss_sweep", ["ss_moduleName","ss_engineSessions","ss_runtimeModule","soundscript","runtime"], _sssweep_0);
-  $def("_ss45_0", "ss_lifecycle", ["ss_isSs","ss_wait","ss_sweep","soundscript","ss_language","ss_outside","ss_engineSessions","queueMicrotask","ss_instances","ss_deleted","onCodeChange","runtime","ss_moduleName","ss_keyOf","invalidation"], _ss45_0);
+  $def("_ss45_0", "ss_lifecycle", ["ss_isSs","ss_wait","ss_sweep","soundscript","ss_language","ss_outside","ss_engineSessions","queueMicrotask","ss_deleted","ss_instances","onCodeChange","runtime","ss_moduleName","ss_keyOf","invalidation"], _ss45_0);
   $def("_ss46_0", "ss_language", ["ss_isSs","ss_keyOf","soundscript","ss_moduleCells","ss_outside","ss_runtimeModule","ss_moduleName","ss_memo","ss_checkerModule","ss_engineSessions","ss_lintEngine","ss_sent","ss_pageVars","ss_memoStamp","ss_check","globalThis","ss_engineServices","realize","runtime","ss_module","ss_keepEntry","repositionSetElement","ss_deleted","ss_memoStore","ss_context","ss_defsOf","ss_wait","EventTarget","Inspector","ss_highlight"], _ss46_0);
   $def("_ss47_0", "ss_registration", ["plugins","ss_language","invalidation","md"], _ss47_0);
   $def("_ss48_0", "ss_highlight", ["codemirror","lezerhighlight"], _ss48_0);
@@ -23847,6 +23941,9 @@ export default function define(runtime, observer) {
   $def("_ss69_0", "test_ss_typed_import_cycle", ["ss_tests_on","ss_scratch","ss_engineServices","ss_moduleName"], _ss69_0);
   $def("_ss70_0", "test_ss_deleted_state_is_not_inherited", ["ss_tests_on","ss_scratch","runtime","soundscript","onCodeChange"], _ss70_0);
   $def("_ss73_0", "test_ss_hang_watchdog", ["ss_tests_on","ss_scratch"], _ss73_0);
+  $def("_ss70b_0", "test_ss_sweep_keeps_a_listener_until_its_variable_goes", ["ss_tests_on","runtime","soundscript","ss_language","ss_sweep"], _ss70b_0);
+  $def("_ss70c_0", "test_ss_stopped_install_defines_nothing", ["ss_tests_on","runtime","ss_language"], _ss70c_0);
+  $def("_ss70d_0", "test_ss_deleted_anchor_leaves_new_cells_last", ["ss_tests_on","runtime","ss_language"], _ss70d_0);
   $def("_raw_test_ss_ref_handle", "test_ss_ref_handle", ["ss_tests_on","ss_instance","ss_module"], _raw_test_ss_ref_handle);
   $def("_sssweepinst_0", "test_ss_sweep_holds_an_instance_while_its_cell_lives", ["ss_tests_on","ss_scratch","soundscript","ss_runtimeModule","ss_sweep"], _sssweepinst_0);
   $def("_sssweepkeyless_0", "test_ss_sweep_needs_keys_and_holds_an_unkeyed_instance", ["ss_tests_on","ss_runtimeModule","soundscript","ss_sweep"], _sssweepkeyless_0);
@@ -48245,7 +48342,9 @@ We also want to capture any future changes and save them for git. We have to be 
    tag definition with provenance (historical timestamp, source: git)
 3. Scan git message history to figure out the git sourced change log (including historical timestamps).
 4. *add a listener for *new changes* made to the runtime
-   - on change, commit to git, if it did not come from git`
+   - on change, commit to git, if it did not come from git
+
+A module can load after boot, as a notebook opened into the page does. Its changes are recorded under its name, and they are replayed when it appears: replay runs again whenever a module is added, for the new modules only. A change whose module never appears on the page is not replayed and stays in the history; it is not put into another module.`
 )};
 const _i8mm9n = function _10(md){return(
 md`## Persistent Variable IDs
@@ -48490,17 +48589,18 @@ class GitEntry {
 const _yngfrp = function _replay_pid_map(){return(
 new Map()
 )};
-const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
+const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils,liveModules){return(
 async function replayGitEntries(gitEntries, {
   defaultModule = 'main',
   target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules]) // the live map first: it has modules loaded after boot
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
     const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
@@ -48509,6 +48609,14 @@ async function replayGitEntries(gitEntries, {
         variable: existing,
         created: false,
         module: null
+      };
+    // a module loaded after boot (an opened notebook) is not here yet: wait for the replay that runs when it is, rather than file its cell elsewhere
+    if (moduleName !== defaultModule && !moduleByName.has(moduleName) && modules instanceof Map && target === runtime)
+      return {
+        variable: null,
+        created: false,
+        module: null,
+        reason: 'module not loaded'
       };
     const mod = moduleByName.get(moduleName) ?? defaultRuntimeModule;
     if (!mod)
@@ -48679,7 +48787,7 @@ async function replayGitEntries(gitEntries, {
 }
 )};
 const _7hpmkx = function _replayGitCommits(config,parseGitMessage,moduleBaseHash,GitEntry,replayGitEntries){return(
-async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first'} = {}) {
+async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first', only = null} = {}) {
   const list = Array.isArray(commits) ? commits : [];
   const ordered = order === 'newest-first' ? list.slice() : order === 'oldest-first' ? list.slice().reverse() : list.slice();
   const entries = [];
@@ -48705,6 +48813,8 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
     const ts = tsSec == null ? null : tsSec * 1000;
     for (const p of byPid.values()) {
       const moduleName = p.module ?? 'main';
+      if (only && !only.has(moduleName))
+        continue;
       if (baseHashes && baseHashes[moduleName]) {
         const currentHash = moduleBaseHash(moduleName);
         if (!currentHash || currentHash !== baseHashes[moduleName]) {
@@ -48731,14 +48841,24 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
   return replayGitEntries(entries);
 }
 )};
-const _1ail6g2 = function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits)
+const _1ail6g2 = async function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits,currentModules,replayedModules)
 {
   if (isOnObservableCom())
     return [];
   // doesn't work on Observablehq
   modules;
-  return replayGitCommits(relevant_git_commits, { order: 'oldest-first' });
+  // runs again when a module is added (an opened notebook): replay only modules not replayed before, since a replay redefines every cell it names.
+  // Marked before the await, so a run that starts while this one is busy does not replay them again.
+  const only = new Set([...currentModules.values()].map(m => m?.name).filter(name => name && !replayedModules.has(name)));
+  if (only.size === 0)
+    return [];
+  for (const name of only)
+    replayedModules.add(name);
+  return replayGitCommits(relevant_git_commits, { order: 'oldest-first', only });
 };
+const _lchrpm = function _replayedModules(){return(
+new Set()
+)};
 const _1rm7oy4 = function _21(md){return(
 md`## IndexDB State Explorer`
 )};
@@ -49498,6 +49618,18 @@ const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEnt
   }
   return 'unnamed';
 };
+const _lchtwm = async function _test_replay_waits_for_a_module_that_is_not_loaded(GitEntry,replayGitEntries,runtime)
+{
+  // a cell of a module that is not on the page yet is not made in another module
+  const pid = '_t' + Math.random().toString(36).slice(2), before = runtime._variables.size;
+  const entry = Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/not-loaded-' + pid }),
+    { __loaded: { _name: 'stray', _inputs: [], _definition: "() => 'stray'" } });
+  const [result] = await replayGitEntries([entry]);
+  const made = [...runtime._variables].filter((v) => v.pid === pid);
+  for (const v of made) v.delete();
+  if (result.ok || made.length) throw new Error(`replayed into another module: ${ JSON.stringify(result) }, ${ made.length } made`);
+  return result.reason;
+};
 const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
 {
   const target = new runtime.constructor(), v = target.module().variable();
@@ -49616,7 +49748,7 @@ const _qu2y2k = function _historyUtils(){return(
   }
 }
 )};
-const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation)
+const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation,liveModules)
 {
   // scan the runtime for things that were loaded before we attached the hook
   if (!this) {
@@ -49648,7 +49780,7 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
       return;
     const pid = persistentId(v);
     const module = v._module;
-    const moduleName = modules.get(module)?.name || 'unknown';
+    const moduleName = (liveModules.value.get(module) ?? modules.get(module))?.name || [...(runtime.mains ?? [])].find(([, m]) => m === module)?.[0] || 'unknown'; // a module loaded after boot is in the live map, or a main before the map catches up
     const prov = inferProvenance(variable, previous);
     const source = prov?.source ?? 'runtime';
     // playback replays existing history; never record it as a fresh change
@@ -50155,13 +50287,14 @@ const _sjnusq = function _playback(history,html,applyHistoryState,Event,invalida
   return form;
 };
 const _x7pc8l = (G, _) => G.input(_);
-const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils)
+const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils,liveModules)
 {
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules])
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultMod = moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   // Reconstruct notebook state after the first `index` recorded changes, from the
   // history log + initial_state base snapshots. Entries carry no `previous` field,
@@ -50201,7 +50334,8 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       if (!snap)
         continue;
       if (!v) {
-        const mod = moduleByName.get((last ?? first)?.module ?? 'main') ?? defaultMod;
+        const named = (last ?? first)?.module;
+        const mod = named && named !== 'main' && named !== 'unknown' ? moduleByName.get(named) : defaultMod; // a module not on the page is skipped, not filled into another
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
@@ -50258,9 +50392,10 @@ export default function define(runtime, observer) {
   $def("_1j8x1tu", "parseGitMessage", [], _1j8x1tu);  
   $def("_1r7lx5s", "GitEntry", ["ensure_repo","git","fs"], _1r7lx5s);  
   $def("_yngfrp", "replay_pid_map", [], _yngfrp);  
-  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils"], _19c2k49);  
+  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils","viewof currentModules"], _19c2k49);  
   $def("_7hpmkx", "replayGitCommits", ["config","parseGitMessage","moduleBaseHash","GitEntry","replayGitEntries"], _7hpmkx);  
-  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits"], _1ail6g2);  
+  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits","currentModules","replayedModules"], _1ail6g2);
+  $def("_lchrpm", "replayedModules", [], _lchrpm);  
   $def("_1rm7oy4", null, ["md"], _1rm7oy4);  
   $def("_m77twl", null, ["Inputs","exportToZip","fs","config","getCompactISODate"], _m77twl);  
   $def("_1ax2z4b", "repos", ["listRepos"], _1ax2z4b);  
@@ -50296,11 +50431,12 @@ export default function define(runtime, observer) {
   $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
   $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
   $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtwm", "test_replay_waits_for_a_module_that_is_not_loaded", ["GitEntry","replayGitEntries","runtime"], _lchtwm);
   $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
   $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
   $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
-  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
+  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation","viewof currentModules"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
   $def("_ztvqq8", null, ["md"], _ztvqq8);  
   $def("_1klmxot", "commit_watermarks", [], _1klmxot);  
@@ -50339,10 +50475,12 @@ export default function define(runtime, observer) {
   main.define("git", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("git", _));  
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
-  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
+  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));
+  main.define("viewof currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("viewof currentModules", _));
+  main.define("currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("currentModules", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
-  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  
+  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils","viewof currentModules"], _ncb8n9);  
   $def("_v5cr66", "playback_suspend", [], _v5cr66);
   return main;
 }</script>
