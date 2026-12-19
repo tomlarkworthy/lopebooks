@@ -23,7 +23,7 @@ htl.html`<style>
   border: 1px solid black;
   padding: 3px;
   margin: 3px;
-  background: white;
+  background: var(--theme-background-alt, white);
 }
 .tabs {
   padding-bottom: 15px
@@ -71,7 +71,7 @@ Inputs.toggle({
 )};
 const _17feyuw = (G, _) => G.input(_);
 const _1lsdjf6 = function _configuration(view,tabbedPane,reversibleAttach,compositeConfig,$0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,visualizationPane){return(
-view`<details class="box" style="max-width: 400px; background: white">
+view`<details class="box" style="max-width: 400px">
   <summary>menu</summary>
 <div>
 ${tabbedPane({
@@ -997,7 +997,7 @@ Inputs.toggle({
 )};
 const _6gtqle = (G, _) => G.input(_);
 const _d4s2b2 = function _planesPanel(view,tabbedPane,reversibleAttach,compositePlanesPanel,$0,exclude_planes,$1){return(
-view`<details class="box" style="max-width: 400px; background: white">
+view`<details class="box" style="max-width: 400px">
 <summary>planes</summary>
 <div style=>
 ${tabbedPane({
@@ -1104,7 +1104,7 @@ Inputs.text({
 })
 )};
 const _1mt2rqh = (G, _) => G.input(_);
-const _1j5bqil = async function _downloadButton(filename,zip,partBlobs,button)
+const _1j5bqil = async function _downloadButton(filename,JSZip,partBlobs,DOM)
 {
   ({
     prompt: "create a button that downloads all parts as a zip",
@@ -1113,7 +1113,7 @@ const _1j5bqil = async function _downloadButton(filename,zip,partBlobs,button)
       "Create a button that, when clicked, downloads all parts as a zip file. The parts are assumed to be in `viewof surfaces`."
   });
   const file = filename || "parts";
-  const z = new zip();
+  const z = new JSZip();
   const partsFolder = z.folder(file);
   const blobPromises = [];
   // Assuming viewof surfaces contains the parts in some format (e.g., JSON)
@@ -1128,7 +1128,11 @@ const _1j5bqil = async function _downloadButton(filename,zip,partBlobs,button)
 
   const content = await z.generateAsync({ type: "blob" });
 
-  return button(content, `${file}.zip`);
+  return DOM.download(
+    content,
+    `${file}.zip`,
+    `Download ${file}.zip (~${(content.size / 1024).toFixed(0)} KB)`
+  );
 };
 const _8yjupo = function _68(md){return(
 md`## Algorithm`
@@ -5063,7 +5067,7 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/single-stroke-font", async () => runtime.module((await import("/@tomlarkworthy/single-stroke-font.js?v=4")).default));  
   main.define("module @tomlarkworthy/testing", async () => runtime.module((await import("/@tomlarkworthy/testing.js?v=4")).default));  
   main.define("module @tomlarkworthy/robocoop", async () => runtime.module((await import("/@tomlarkworthy/robocoop.js?v=4")).default));  
-  main.define("module d/14cac50a79a0b841@316", async () => runtime.module((await import("/d/14cac50a79a0b841@316.js?v=4")).default));  
+  main.define("module @tomlarkworthy/jszip-3-10-1", async () => runtime.module((await import("/@tomlarkworthy/jszip-3-10-1.js?v=4")).default));  
   main.define("module @tomlarkworthy/reversible-attachment", async () => runtime.module((await import("/@tomlarkworthy/reversible-attachment.js?v=4")).default));  
   main.define("module @tomlarkworthy/tabbed-pane-view", async () => runtime.module((await import("/@tomlarkworthy/tabbed-pane-view.js?v=4")).default));  
   main.define("module @tomlarkworthy/dom-view", async () => runtime.module((await import("/@tomlarkworthy/dom-view.js?v=4")).default));  
@@ -5167,7 +5171,7 @@ export default function define(runtime, observer) {
   $def("_1i9h8ww", "scale", ["Generators","viewof scale"], _1i9h8ww);  
   $def("_mms87v", "viewof filename", ["Inputs"], _mms87v);  
   $def("_1mt2rqh", "filename", ["Generators","viewof filename"], _1mt2rqh);  
-  $def("_1j5bqil", "downloadButton", ["filename","zip","partBlobs","button"], _1j5bqil);  
+  $def("_1j5bqil", "downloadButton", ["filename","JSZip","partBlobs","DOM"], _1j5bqil);  
   $def("_8yjupo", null, ["md"], _8yjupo);  
   $def("_1mx8s2c", "viewof surfaces", ["Inputs"], _1mx8s2c);  
   $def("_14kxpqc", "surfaces", ["Generators","viewof surfaces"], _14kxpqc);  
@@ -5401,7 +5405,6 @@ export default function define(runtime, observer) {
   $def("_6kjxwy", null, ["background_tasks"], _6kjxwy);  
   $def("_v5icpk", null, ["md"], _v5icpk);  
   main.define("ask", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("ask", _));  
-  main.define("extra_excludes", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("extra_excludes", _));  
   main.define("cells", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("cells", _));  
   main.define("on_prompt", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("on_prompt", _));  
   main.define("api_call_response", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("api_call_response", _));  
@@ -5420,9 +5423,7 @@ export default function define(runtime, observer) {
   main.define("api_endpoint", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("api_endpoint", _));  
   main.define("viewof context_viz", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("viewof context_viz", _));  
   main.define("context_viz", ["module @tomlarkworthy/robocoop", "@variable"], (_, v) => v.import("context_viz", _));  
-  main.define("zip", ["module d/14cac50a79a0b841@316", "@variable"], (_, v) => v.import("zip", _));  
-  main.define("zipreader", ["module d/14cac50a79a0b841@316", "@variable"], (_, v) => v.import("zipreader", _));  
-  main.define("button", ["module d/14cac50a79a0b841@316", "@variable"], (_, v) => v.import("button", _));  
+  main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
   main.define("reversibleAttach", ["module @tomlarkworthy/reversible-attachment", "@variable"], (_, v) => v.import("reversibleAttach", _));  
   main.define("tabbedPane", ["module @tomlarkworthy/tabbed-pane-view", "@variable"], (_, v) => v.import("tabbedPane", _));  
   main.define("domView", ["module @tomlarkworthy/dom-view", "@variable"], (_, v) => v.import("domView", _));  

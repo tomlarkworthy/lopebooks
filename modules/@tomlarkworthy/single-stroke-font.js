@@ -49,7 +49,7 @@ const _8he2b3 = async function* _num()
   }
 };
 const _bh9ss8 = function _opentype(require){return(
-require("opentype.js")
+require("opentype.js@1.3.4")
 )};
 const _wmq2kt = function _font(opentype,fontSource){return(
 new Promise((r, e) =>
