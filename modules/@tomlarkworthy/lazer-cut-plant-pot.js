@@ -944,9 +944,6 @@ Inputs.form({
 })
 )};
 const _zf3eaj = (G, _) => G.input(_);
-const _b0bm89 = function _35(footer){return(
-footer
-)};
 
 export default function define(runtime, observer) {
   const main = runtime.module();
@@ -955,7 +952,6 @@ export default function define(runtime, observer) {
   };
 
   main.define("module d/2320fab09283ad21.js?v=4&resolutions=9db5cebfe7dcda5f@602", async () => runtime.module((await import("/d/2320fab09283ad21.js?v=4&resolutions=9db5cebfe7dcda5f@602.js?v=4")).default));  
-  main.define("module @tomlarkworthy/footer", async () => runtime.module((await import("/@tomlarkworthy/footer.js?v=4")).default));  
   $def("_e82nxn", null, ["md"], _e82nxn);  
   $def("_18ve0s0", "viewof width", ["Inputs"], _18ve0s0);  
   $def("_18yi11m", "width", ["Generators","viewof width"], _18yi11m);  
@@ -994,7 +990,5 @@ export default function define(runtime, observer) {
   $def("_1mbxjxm", "fingers_clockwise_v1_preview", ["finger_clockwise_v1_config","htl","units","finger_clockwise_v1"], _1mbxjxm);  
   $def("_51jv8s", "viewof finger_clockwise_v1_config", ["Inputs"], _51jv8s);  
   $def("_zf3eaj", "finger_clockwise_v1_config", ["Generators","viewof finger_clockwise_v1_config"], _zf3eaj);  
-  main.define("footer", ["module @tomlarkworthy/footer", "@variable"], (_, v) => v.import("footer", _));  
-  $def("_b0bm89", null, ["footer"], _b0bm89);
   return main;
 }
