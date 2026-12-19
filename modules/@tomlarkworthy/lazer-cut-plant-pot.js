@@ -1,258 +1,62 @@
 const _e82nxn = function _1(md){return(
-md`# Lazer Cut Plant Pot`
+md`# Lazer Cut Plant Pot
+
+A square plant pot on four feet, with a saucer, cut from one thickness of sheet wood. Set the size and the
+thickness of your sheet, and every joint is worked out again to fit.`
 )};
-const _18ve0s0 = function _width(Inputs){return(
-Inputs.range([1, 200], { label: "width", value: 90, step: 1 })
+const _potdims = function _dimensions(Inputs){return(
+Inputs.form({
+  thickness: Inputs.range([1, 10], { label: "wood thickness (mm)", value: 3, step: 0.1 }),
+  width: Inputs.range([60, 300], { label: "pot width (mm)", value: 90, step: 1 }),
+  height: Inputs.range([60, 300], { label: "pot height with feet (mm)", value: 90, step: 1 }),
+  fingerRatio: Inputs.range([1, 5], { label: "finger width ÷ thickness", value: 1, step: 0.5 }),
+  footHeight: Inputs.range([5, 20], { label: "foot height (mm)", value: 10, step: 1 }),
+  footWidth: Inputs.range([5, 20], { label: "foot width (mm)", value: 10, step: 1 }),
+  drainRadius: Inputs.range([1, 10], { label: "drain hole radius (mm)", value: 6, step: 0.5 }),
+  kerf: Inputs.range([0, 0.5], { label: "kerf (mm)", value: 0, step: 0.01 })
+})
 )};
-const _18yi11m = (G, _) => G.input(_);
-const _1389ora = function _3(md){return(
-md`## Side (x4)`
+const _potdimv = (G, _) => G.input(_);
+const _potnotes = function _4(md){return(
+md`Measure the sheet: plywood sold as 3 mm is often not 3 mm, and the thickness sets the depth of every finger
+and the width of every slot. **Kerf** is the width of the line your laser burns away. At 0 the parts are drawn at their
+exact size, so the cut joints have a gap of one kerf on each side. A larger value makes tabs wider and slots narrower. Cut a small test first.
+Feet are never shorter than the thickness plus 1 mm, or narrower than twice the thickness.`
 )};
-const _u2ge3q = function _pot_side(width,htl,units,finger_clockwise_v1)
-{
-  const padding = 10;
-  const total_width = width + 2 * padding;
-  const total_height = width + 2 * padding;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}"
-          fill="none"
-    >
-      <!--<rect stroke="green" x=${padding} y=${padding} width=${width} height=${width} />-->
-      <path stroke="red" fill="none" d="
-        M ${padding} ${padding}
-        ${finger_clockwise_v1([padding, padding], [padding + width, padding])} 
-        ${finger_clockwise_v1(
-          [padding + width, padding],
-          [padding + width, padding + width]
-        )} 
-        L ${padding + width - 10} ${padding + width}
-        L ${padding + width - 10} ${padding + width - 5}
-        L ${padding + width - 18} ${padding + width - 10}
-        ${finger_clockwise_v1(
-          [padding + width - 18, padding + width - 10],
-          [padding + 18, padding + width - 10]
-        )} 
-        L ${padding + 18} ${padding + width - 10}
-        L ${padding + 10} ${padding + width - 5}
-        L ${padding + 10} ${padding + width}
-        L ${padding} ${padding + width}
-        ${finger_clockwise_v1([padding, padding + width], [padding, padding])} 
-      "/>
-  </div>`;
-};
-const _12lymt5 = function _5(md){return(
+const _1389ora = function _5(md){return(
+md`## Side (cut 4)`
+)};
+const _u2ge3q = function _pot_side(drawPart,parts){return(
+drawPart(parts.side)
+)};
+const _12lymt5 = function _7(md){return(
 md`## Top
-`
+
+The fingers of the four sides go into its slots.`
 )};
-const _1mf1jvh = function _pot_top(width,htl,units,mortise_clockwise_v1)
-{
-  const padding = 10;
-  const total_width = width + 2 * padding;
-  const total_height = width + 2 * padding;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}"
-          fill="none"
-    >
-      <path stroke="red" fill="none" d="
-        M ${padding} ${padding}
-        ${mortise_clockwise_v1(
-          [padding, padding],
-          [padding + width - 3, padding]
-        )} 
-        M ${padding + width} ${padding}
-        ${mortise_clockwise_v1(
-          [padding + width, padding],
-          [padding + width, padding + width - 3]
-        )} 
-
-        M ${padding + width} ${padding + width}
-        ${mortise_clockwise_v1(
-          [padding + width, padding + width],
-          [padding + 3, padding + width]
-        )} 
-
-        M ${padding} ${padding + width}
-        ${mortise_clockwise_v1(
-          [padding, padding + width],
-          [padding, padding + 3]
-        )} 
-        
-        M ${padding - 3} ${padding - 3}
-        L ${padding + 3 + width} ${padding - 3}
-        L ${padding + 3 + width} ${padding + width + 3}
-        L ${padding - 3} ${padding + width + 3}
-        L ${padding - 3} ${padding - 3}
-
-        
-        M ${padding + 6} ${padding + 6}
-        L ${padding + width - 6} ${padding + 6}
-        L ${padding + width - 6} ${padding + width - 6}
-        L ${padding + 6} ${padding + width - 6}
-        L ${padding + 6} ${padding + 6}
-      "/>
-  </div>`;
-};
-const _9g5ror = function _7(md){return(
-md`## Bottom`
+const _1mf1jvh = function _pot_top(drawPart,parts){return(
+drawPart(parts.top)
 )};
-const _1lspqoj = function _pot_bottom(width,htl,units,mortise_clockwise_v1)
-{
-  const padding = 10;
-  const total_width = width + 2 * padding;
-  const total_height = width + 2 * padding;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}"
-          fill="none"
-    >
-      <circle stroke="red" cx=${(2 * padding + width) * 0.5} cy=${
-    (2 * padding + width) * 0.5
-  } r=6 />
-      <circle stroke="red" cx=${(2 * padding + width) * 0.7} cy=${
-    (2 * padding + width) * 0.7
-  } r=6 />
-      <circle stroke="red" cx=${(2 * padding + width) * 0.3} cy=${
-    (2 * padding + width) * 0.3
-  } r=6 />
-      <circle stroke="red" cx=${(2 * padding + width) * 0.7} cy=${
-    (2 * padding + width) * 0.3
-  } r=6 />
-      <circle stroke="red" cx=${(2 * padding + width) * 0.3} cy=${
-    (2 * padding + width) * 0.7
-  } r=6 />
-      <path stroke="red" fill="none" d="
-        
-        M ${padding} ${padding}
-        L ${padding + 21} ${padding}
-        L ${padding + 21} ${padding + 3}
-        L ${padding + 3} ${padding + 3}
-        L ${padding + 3} ${padding + 18}
-        L ${padding} ${padding + 18}
-        L ${padding} ${padding}
+const _9g5ror = function _9(md){return(
+md`## Bottom
 
-        
-        M ${padding + width} ${padding}
-        L ${padding + width} ${padding + 21}
-        L ${padding + width - 3} ${padding + 21}
-        L ${padding + width - 3} ${padding + 3}
-        L ${padding + width - 18} ${padding + 3}
-        L ${padding + width - 18} ${padding}
-        L ${padding + width} ${padding}
-
-
-        M ${padding + width} ${padding + width}
-        L ${padding + width - 21} ${padding + width}
-        L ${padding + width - 21} ${padding + width - 3}
-        L ${padding + width - 3} ${padding + width - 3}
-        L ${padding + width - 3} ${padding + width - 18}
-        L ${padding + width} ${padding + width - 18}
-        L ${padding + width} ${padding + width}
-
-
-        M ${padding} ${padding + width}
-        L ${padding} ${padding + width - 21}
-        L ${padding + 3} ${padding + width - 21}
-        L ${padding + 3} ${padding + width - 3}
-        L ${padding + 18} ${padding + width - 3}
-        L ${padding + 18} ${padding + width}
-        L ${padding} ${padding + width}
-
-        M ${padding - 3} ${padding - 3}
-        L ${padding + 3 + width} ${padding - 3}
-        L ${padding + 3 + width} ${padding + width + 3}
-        L ${padding - 3} ${padding + width + 3}
-        L ${padding - 3} ${padding - 3}
-
-        M ${padding + 21} ${padding}
-        ${mortise_clockwise_v1(
-          [padding + 21, padding],
-          [padding + width - 18, padding]
-        )} 
-        M ${padding + width} ${padding + 21}
-        ${mortise_clockwise_v1(
-          [padding + width, padding + 21],
-          [padding + width, padding + width - 18]
-        )} 
-
-        M ${padding + width - 21} ${padding + width}
-        ${mortise_clockwise_v1(
-          [padding + width - 21, padding + width],
-          [padding + 18, padding + width]
-        )} 
-
-        M ${padding} ${padding + width - 21}
-        ${mortise_clockwise_v1(
-          [padding, padding + width - 21],
-          [padding, padding + 18]
-        )} 
-      "/>
-  </div>`;
-};
-const _1so5ece = function _9(md){return(
-md`## Cap`
+It slides up over the feet, which go through the corner slots.`
 )};
-const _wu5u7 = function _pot_cap(width,htl,units)
-{
-  const padding = 10;
-  const total_width = width + 2 * padding;
-  const total_height = width + 2 * padding;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}"
-          fill="none"
-    >
-      <path stroke="red" fill="none" d="
-        
-        M ${padding - 1} ${padding - 1}
-        L ${padding + 1 + width} ${padding - 1}
-        L ${padding + 1 + width} ${padding + width + 1}
-        L ${padding - 1} ${padding + width + 1}
-        L ${padding - 1} ${padding - 1}
-        
-        M ${padding + 4} ${padding + 4}
-        L ${padding + width - 4} ${padding + 4}
-        L ${padding + width - 4} ${padding + width - 4}
-        L ${padding + 4} ${padding + width - 4}
-        L ${padding + 4} ${padding + 4}
-      "/>
-  </div>`;
-};
-const _1plj4kf = function _11(md){return(
-md`## Saucer Top`
+const _1lspqoj = function _pot_bottom(drawPart,parts){return(
+drawPart(parts.bottom)
+)};
+const _1so5ece = function _11(md){return(
+md`## Cap
+
+Glue it on the top to hide the slots.`
+)};
+const _wu5u7 = function _pot_cap(drawPart,parts){return(
+drawPart(parts.cap)
+)};
+const _1plj4kf = function _13(md){return(
+md`## Saucer
+
+The feet stand in the corner slots of the tray. The ring goes under the tray and closes the slots.`
 )};
 const _1kbzws8 = function _n(Inputs){return(
 Inputs.range([1, 5], {
@@ -270,680 +74,388 @@ Inputs.range([1, 30], {
 })
 )};
 const _1plqgqn = (G, _) => G.input(_);
-const _acn27w = function _saucer_main(width,n,htl,units,extension)
-{
-  const padding = 20;
-  const unit_length = width + 10;
-  const total_width = unit_length * n + 2 * padding;
-  const total_height = unit_length + 2 * padding;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}"
-          fill="none"
-    >
-      <path stroke="red" fill="none" d="
-        
-        M ${padding - 1 - extension} ${padding - 1 - extension}
-        L ${padding + 1 + unit_length * (n - 1) + width + extension} ${
-    padding - 1 - extension
-  }
-        L ${padding + 1 + unit_length * (n - 1) + width + extension} ${
-    padding + width + 1 + extension
-  }
-        L ${padding - 1 - extension} ${padding + width + 1 + extension}
-        L ${padding - 1 - extension} ${padding - 1 - extension}
-
-        ${Array.from({ length: n })
-          .map(
-            (_, i) => `
-              M ${padding + unit_length * i} ${padding}
-              L ${padding + 21 + unit_length * i} ${padding}
-              L ${padding + 21 + unit_length * i} ${padding + 3}
-              L ${padding + 3 + unit_length * i} ${padding + 3}
-              L ${padding + 3 + unit_length * i} ${padding + 18}
-              L ${padding + unit_length * i} ${padding + 18}
-              L ${padding + unit_length * i} ${padding}
-      
-              
-              M ${padding + width + unit_length * i} ${padding}
-              L ${padding + width + unit_length * i} ${padding + 21}
-              L ${padding + width - 3 + unit_length * i} ${padding + 21}
-              L ${padding + width - 3 + unit_length * i} ${padding + 3}
-              L ${padding + width - 18 + unit_length * i} ${padding + 3}
-              L ${padding + width - 18 + unit_length * i} ${padding}
-              L ${padding + width + unit_length * i} ${padding}
-      
-      
-              M ${padding + width + unit_length * i} ${padding + width}
-              L ${padding + width - 21 + unit_length * i} ${padding + width}
-              L ${padding + width - 21 + unit_length * i} ${padding + width - 3}
-              L ${padding + width - 3 + unit_length * i} ${padding + width - 3}
-              L ${padding + width - 3 + unit_length * i} ${padding + width - 18}
-              L ${padding + width + unit_length * i} ${padding + width - 18}
-              L ${padding + width + unit_length * i} ${padding + width}
-      
-      
-              M ${padding + unit_length * i} ${padding + width}
-              L ${padding + unit_length * i} ${padding + width - 21}
-              L ${padding + 3 + unit_length * i} ${padding + width - 21}
-              L ${padding + 3 + unit_length * i} ${padding + width - 3}
-              L ${padding + 18 + unit_length * i} ${padding + width - 3}
-              L ${padding + 18 + unit_length * i} ${padding + width}
-              L ${padding + unit_length * i} ${padding + width}
-            `
-          )
-          .join()}
-      "/>
-  </div>`;
-};
-const _rzflzq = function _saucer_top(width,n,htl,units)
-{
-  const padding = 10;
-  const spacing = 10;
-  const total_width = width * n + 2 * padding;
-  const total_height = width + 2 * padding;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}"
-          fill="none"
-    >
-      <path stroke="red" fill="none" d="
-        
-        M ${padding - 1} ${padding - 1}
-        L ${padding + 1 + width * n} ${padding - 1}
-        L ${padding + 1 + width * n} ${padding + width + 1}
-        L ${padding - 1} ${padding + width + 1}
-        L ${padding - 1} ${padding - 1}
-        
-        M ${padding + 4} ${padding + 4}
-        L ${padding + width * n - 4} ${padding + 4}
-        L ${padding + width * n - 4} ${padding + width - 4}
-        L ${padding + 4} ${padding + width - 4}
-        L ${padding + 4} ${padding + 4}
-      "/>
-  </div>`;
-};
-const _fy74h5 = function _16(md){return(
-md`## Art`
+const _acn27w = function _saucer_main(drawPart,parts){return(
+drawPart(parts.tray)
 )};
-const _1wdorsv = function _plant(art)
-{
-  const blob = new Blob([art], { type: "image/svg+xml" });
-  const url = URL.createObjectURL(blob);
-  const image = document.createElement("img");
-  image.src = url;
-  return image;
-};
-const _8rla29 = function _19(art){return(
-art.outerHTML
+const _rzflzq = function _saucer_top(drawPart,parts){return(
+drawPart(parts.ring)
 )};
-const _fo6cls = function _plantURL(art)
-{
-  return "data:image/svg+xml," + encodeURIComponent(art.outerHTML);
-  // const canvas = document.createElement("canvas");
-  // canvas.width = 512;
-  // canvas.height = 512;
-  // const context = canvas.getContext("2d");
+const _potusage = function _20(md){return(
+md`## Use it from another notebook
 
-  // context.drawImage(await plant.image({ width: 512 }), 0, 0, 512, 512);
-  // return canvas.toDataURL();
-};
-const _1sgrudy = function _21(md){return(
-md`Can convert to vector with https://tech-lagoon.com/imagechef/en/image-to-edge.html
+~~~js
+import { plantPot, drawPart } from "@tomlarkworthy/lazer-cut-plant-pot"
 
-https://svgconverter.app/free`
+drawPart(plantPot({ width: 120, height: 150, thickness: 4 }).side)
+~~~
+
+\`plantPot\` returns \`side\`, \`top\`, \`bottom\`, \`cap\`, \`tray\` and \`ring\`. \`drawPart\` draws one of them as an SVG at real size,
+with a link to save it.
+All sizes are in mm.
+
+| option | default | |
+|---|---|---|
+| \`width\` | 90 | outside width of the four walls; the top and bottom stick out by one thickness |
+| \`height\` | 90 | from the table to the top plate's upper face, without the cap |
+| \`thickness\` | 3 | of the sheet |
+| \`fingerWidth\` | \`thickness\` | wanted width; the real one is the nearest that fills the edge with whole fingers |
+| \`footHeight\` | 10 | at least \`thickness\` + 1 |
+| \`footWidth\` | 10 | at least 2 × \`thickness\`, at most a third of \`width\` |
+| \`drainRadius\` | 6 | made smaller when five holes do not fit |
+| \`kerf\` | 0 | width the laser burns away |
+| \`pots\` | 1 | how many pots the saucer holds |
+| \`gap\` | 4 | space between the plates of those pots |
+| \`extension\` | 5 | extra tray around the pots |`
 )};
-const _1ntev3j = function _material_thickness(){return(
-3
-)};
-const _l7xmki = function _units(){return(
-"mm"
-)};
-const _2ji7b4 = function _distance2DSquared(){return(
-(a, b) =>
-  (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
-)};
-const _vs1pmn = function _mod(){return(
-function mod(n, m) {
-  return ((n % m) + m) % m;
-}
-)};
-const _13hvxjo = function _26(md){return(
-md`#### Mortise Joint`
-)};
-const _ub9x30 = function _mortise_clockwise_v1(distance2DSquared,material_thickness,mod){return(
-(
-  start,
-  end,
-  {
-    offset,
-    finger_depth = 3,
-    finger_width = 3,
-    cut_correction,
-    end_anchor = false,
-    reverse = false,
-    delayStart = NaN,
-    delayEnd = NaN,
-    reverseDelay = false,
-    debug = false
-  } = {}
-) => {
-  const distance = (a, b) => Math.sqrt(distance2DSquared(a, b));
-  finger_width = finger_width || 2;
-  finger_depth = finger_depth || material_thickness;
-  cut_correction = cut_correction || 0.1;
-  offset = offset || 0;
-  const dir = [end[0] - start[0], end[1] - start[1]];
-  const length = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1]);
-  dir[0] /= length;
-  dir[1] /= length;
-  const commands = [];
-
-  const in_cut = [-finger_depth * dir[1], finger_depth * dir[0]];
-
-  const cos45 = 1 / Math.sqrt(2);
-  const sin45 = 1 / Math.sqrt(2);
-  const cos135 = -1 / Math.sqrt(2);
-  const sin135 = 1 / Math.sqrt(2);
-
-  const corner_cut_a = [
-    (cos135 * dir[0] - sin135 * dir[1]) * cut_correction,
-    (sin135 * dir[0] + cos135 * dir[1]) * cut_correction
-  ];
-
-  const corner_cut_b = [
-    (cos45 * dir[0] - sin45 * dir[1]) * cut_correction,
-    (sin45 * dir[0] + cos45 * dir[1]) * cut_correction
-  ];
-
-  if (debug) debugger;
-
-  let on_outer;
-
-  reverseDelay ^= reverse;
-
-  const dist = distance(start, end);
-  delayEnd = Math.min(delayEnd, dist);
-  if (end_anchor) {
-    offset = (dist % finger_width) + offset;
-    on_outer = dist % (finger_width * 2) < finger_width;
-    reverseDelay ^= on_outer;
-  } else {
-    on_outer = mod(offset, finger_width * 2) <= finger_width;
-  }
-
-  if (reverse) on_outer = !on_outer;
-
-  // adjust delays to stop the delays from inverting
-  // Some weird ruonding errors so we step a funny amount
-  if (!Number.isNaN(delayStart))
-    while (((delayStart - offset) / finger_width + reverseDelay) % 2 <= 1) {
-      delayStart += finger_width / 3;
-    }
-  if (!Number.isNaN(delayEnd))
-    while (
-      delayEnd > 0 &&
-      ((delayEnd - offset) / finger_width + reverseDelay) % 2 <= 1
-    ) {
-      delayEnd -= finger_width / 3;
-    }
-
-  // First cut on boundary
-  if (
-    on_outer ^
-    end_anchor ^
-    (((delayStart - offset) / finger_width) % 2 > 1)
-  ) {
-    commands.push(`
-      L ${start[0]} ${start[1]}
-    `);
-  } else {
-    commands.push(`
-      L ${start[0] + in_cut[0]} ${start[1] + in_cut[1]}
-    `);
-  }
-
-  for (
-    let i = end_anchor ? 0 : 1;
-    (i + offset / finger_width) * finger_width < length - 0.0001;
-    i++
-  ) {
-    const i1 = i + offset / finger_width;
-    if (i1 > delayEnd / finger_width) continue;
-    if (!on_outer) {
-      // outwards cut
-      commands.push(`
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-  
-          L ${
-            start[0] + i1 * finger_width * dir[0] + in_cut[0] + corner_cut_b[0]
-          }
-            ${
-              start[1] +
-              i1 * finger_width * dir[1] +
-              in_cut[1] +
-              corner_cut_b[1]
-            }
-  
-  
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-
-          L ${start[0] + i1 * finger_width * dir[0]}
-            ${start[1] + i1 * finger_width * dir[1]}
-
-          L ${start[0] + i1 * finger_width * dir[0] - corner_cut_a[0]}
-            ${start[1] + i1 * finger_width * dir[1] - corner_cut_a[1]}
-          
-          L ${start[0] + i1 * finger_width * dir[0]}
-            ${start[1] + i1 * finger_width * dir[1]}
-
-          L ${start[0] + (i1 - 1) * finger_width * dir[0]}
-            ${start[1] + (i1 - 1) * finger_width * dir[1]}
-
-
-          L ${start[0] + (i1 - 1) * finger_width * dir[0] - corner_cut_b[0]}
-            ${start[1] + (i1 - 1) * finger_width * dir[1] - corner_cut_b[1]}
-
-          
-          L ${start[0] + (i1 - 1) * finger_width * dir[0]}
-            ${start[1] + (i1 - 1) * finger_width * dir[1]}
-        `);
-    } else {
-      // inwards cut
-      commands.push(`
-          M ${start[0] + i1 * finger_width * dir[0]}
-            ${start[1] + i1 * finger_width * dir[1]}
-                  
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-  
-          L ${
-            start[0] + i1 * finger_width * dir[0] + in_cut[0] + corner_cut_a[0]
-          }
-            ${
-              start[1] +
-              i1 * finger_width * dir[1] +
-              in_cut[1] +
-              corner_cut_a[1]
-            }
-  
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-      `);
-    }
-    on_outer = !on_outer;
-    if (i1 <= delayStart / finger_width) commands.pop();
-  }
-
-  // last cut on boundary
-  if (on_outer) {
-    commands.push(`
-      M ${end[0]} ${end[1]}
-    `);
-  } else {
-    commands.push(`
-      M ${end[0] + in_cut[0]} ${end[1] + in_cut[1]}
-    `);
-  }
-  return commands.join();
-}
-)};
-const _1qlyuni = function _mortise_clockwise_v1_preview(mortise_clockwise_v1_config,htl,units,mortise_clockwise_v1)
-{
-  const total_width = 100;
-  const total_height = 100;
-
-  const { x0, x1, y0, y1 } = mortise_clockwise_v1_config;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}">
-      <path stroke="red" fill="white" d="
-        M ${x0} ${y0} 
-        ${mortise_clockwise_v1(
-          [x0, y0],
-          [x1, y1],
-          mortise_clockwise_v1_config
-        )} 
-      "/>
-  </div>`;
-};
-const _2mjta4 = function _mortise_clockwise_v1_config(Inputs){return(
-Inputs.form({
-  x0: Inputs.range([0, 100], {
-    label: "x0",
-    value: 10
-  }),
-  y0: Inputs.range([0, 100], {
-    label: "y0",
-    value: 10
-  }),
-  x1: Inputs.range([0, 100], {
-    label: "x0",
-    value: 80
-  }),
-  y1: Inputs.range([0, 100], {
-    label: "y1",
-    value: 10
-  }),
-  offset: Inputs.range([-10, 10], {
-    label: "offset",
-    value: 0
-  }),
-  finger_depth: Inputs.range([0, 10], {
-    label: "finger_depth",
-    value: 2.1
-  }),
-  finger_width: Inputs.range([0, 10], {
-    label: "finger_width",
-    value: 2
-  }),
-  cut_correction: Inputs.range([0, 10], {
-    label: "cut_correction",
-    value: 0.1
-  }),
-  end_anchor: Inputs.toggle({
-    label: "end_anchor",
-    value: false
-  }),
-  reverse: Inputs.toggle({
-    label: "reverse",
-    value: false
-  }),
-  delayStart: Inputs.range([0, 100], {
-    label: "delay start",
-    value: 0
-  }),
-  delayEnd: Inputs.range([0, 100], {
-    label: "delay end",
-    value: 90
-  }),
-  reverseDelay: Inputs.toggle({
-    label: "reverse delay",
-    value: false
-  }),
-  debug: Inputs.toggle({
-    label: "debug",
-    value: false
-  })
+const _potparts = function _parts(plantPot,dimensions,n,extension){return(
+plantPot({
+  ...dimensions,
+  fingerWidth: dimensions.fingerRatio * dimensions.thickness,
+  pots: n,
+  extension
 })
 )};
-const _13fkyid = (G, _) => G.input(_);
-const _1w0r9rn = function _30(md){return(
-md`#### Finger Joint`
+const _pothow = function _22(md){return(
+md`## How it works
+
+Each part is a list of closed outlines, made before anything is drawn.
+
+- **Corners.** An edge is split into an even number of equal cells, and a side owns every second one. The edge it meets owns the others, so four
+  equal sides fit together.
+- **Tabs and slots.** The space between the corners is split into an odd number of cells, and every second one is a tab. The side's
+  tabs and the plate's slots are made from the same list.
+- **Kerf.** The laser follows the line, so outlines move outwards by half a kerf and holes get smaller by half a kerf.`
 )};
-const _e3vdkz = function _finger_clockwise_v1(distance2DSquared,material_thickness,mod){return(
-(
-  start,
-  end,
-  {
-    offset,
-    finger_depth = 3,
-    finger_width = 3,
-    cut_correction,
-    end_anchor = false,
-    reverse = false,
-    delayStart = NaN,
-    delayEnd = NaN,
-    reverseDelay = false,
-    debug = false
-  } = {}
-) => {
-  const distance = (a, b) => Math.sqrt(distance2DSquared(a, b));
-  finger_width = finger_width || 2;
-  finger_depth = finger_depth || material_thickness;
-  cut_correction = cut_correction || 0.1;
-  offset = offset || 0;
-  const dir = [end[0] - start[0], end[1] - start[1]];
-  const length = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1]);
-  dir[0] /= length;
-  dir[1] /= length;
-  const commands = [];
+const _potfn = function _plantPot(tabCells,offsetLoop)
+{
+  return ({
+    width: W = 90,
+    height: H = 90,
+    thickness: t = 3,
+    fingerWidth = t,
+    footHeight = 10,
+    footWidth = 10,
+    drainRadius = 6,
+    kerf = 0,
+    pots = 1,
+    gap = 4,
+    extension = 5
+  } = {}) => {
+    const foot = Math.min(Math.max(footWidth, 2 * t), W / 3);
+    const legs = Math.max(footHeight, t + 1); // longer than the tray is thick, so the pot stands on its feet
+    const shoulder = Math.min(1.8 * foot, W / 3); // the foot widens to this where it meets the bottom plate
+    const floor = H - legs; // underside of the bottom plate, measured down from the top
+    if (!(t > 0 && fingerWidth > 0)) throw new Error("thickness and fingerWidth must be more than 0");
+    if (foot < 2 * t) throw new Error(`width ${W} is too small for ${t} mm wood: use ${6 * t} or more`);
+    if (floor - t < 3 * t) throw new Error(`height ${H} is too small for ${t} mm wood and ${legs} mm feet`);
 
-  const in_cut = [-finger_depth * dir[1], finger_depth * dir[0]];
+    const topTabs = tabCells(t, W - t, fingerWidth);
+    const bottomTabs = tabCells(shoulder, W - shoulder, fingerWidth);
 
-  const cos45 = 1 / Math.sqrt(2);
-  const sin45 = 1 / Math.sqrt(2);
-  const cos135 = -1 / Math.sqrt(2);
-  const sin135 = 1 / Math.sqrt(2);
+    // The side, clockwise from the top left, y down
+    const cells = Math.max(2, 2 * Math.round((H - t) / fingerWidth / 2));
+    const cellY = (k) => t + (k * (H - t)) / cells;
+    const left = (k) => (k % 2 ? 0 : t);
+    const right = (k) => (k % 2 ? W - t : W);
+    const side = [[left(0), t]];
+    for (const [a, b] of topTabs) side.push([a, t], [a, 0], [b, 0], [b, t]);
+    for (let k = 0; k < cells; k++) side.push([right(k), cellY(k)], [right(k), cellY(k + 1)]);
+    side.push([W - foot, H], [W - foot, H - legs / 2], [W - shoulder, floor], [W - shoulder, floor - t]);
+    for (const [a, b] of [...bottomTabs].reverse()) side.push([b, floor - t], [b, floor], [a, floor], [a, floor - t]);
+    side.push([shoulder, floor - t], [shoulder, floor], [foot, H - legs / 2], [foot, H]);
+    for (let k = cells - 1; k >= 0; k--) side.push([left(k), cellY(k + 1)], [left(k), cellY(k)]);
 
-  const corner_cut_a = [
-    (cos135 * dir[0] - sin135 * dir[1]) * cut_correction,
-    (sin135 * dir[0] + cos135 * dir[1]) * cut_correction
-  ];
+    const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    const turn = (points) => points.map(([x, y]) => [W - y, x]); // a quarter turn about the middle of the pot
+    const fourWays = (points) => {
+      const all = [points];
+      while (all.length < 4) all.push(turn(all[all.length - 1]));
+      return all;
+    };
+    const slots = (tabs) => tabs.flatMap(([a, b]) => fourWays(rect(a, 0, b, t)));
+    const footSlots = fourWays([[0, 0], [shoulder, 0], [shoulder, t], [t, t], [t, shoulder], [0, shoulder]]);
 
-  const corner_cut_b = [
-    (cos45 * dir[0] - sin45 * dir[1]) * cut_correction,
-    (sin45 * dir[0] + cos45 * dir[1]) * cut_correction
-  ];
+    const inner = W / 2 - 2 * t;
+    const r = Math.min(drainRadius, 0.35 * inner);
+    const d = Math.min(0.2444 * W, inner - r);
+    const drains = [[0, 0], [d, d], [-d, d], [d, -d], [-d, -d]].map(([x, y]) => [W / 2 + x, W / 2 + y, r]);
 
-  if (debug) debugger;
+    const pitch = W + 2 * t + gap; // the top and bottom stick out by t
+    const row = (loops) =>
+      Array.from({ length: pots }, (_, i) => loops.map((l) => l.map(([x, y]) => [x + i * pitch, y]))).flat();
+    const length = pitch * (pots - 1) + W;
+    const lip = 1; // how far the cap and the ring cover past the slots
+    const opening = rect(t + lip, t + lip, W - t - lip, W - t - lip);
 
-  let on_outer;
-
-  reverseDelay ^= reverse;
-
-  const dist = distance(start, end);
-  delayEnd = Math.min(delayEnd, dist);
-  if (end_anchor) {
-    offset = (dist % finger_width) + offset;
-    on_outer = dist % (finger_width * 2) < finger_width;
-    reverseDelay ^= on_outer;
-  } else {
-    on_outer = mod(offset, finger_width * 2) <= finger_width;
-  }
-
-  if (reverse) on_outer = !on_outer;
-
-  // adjust delays to stop the delays from inverting
-  // Some weird ruonding errors so we step a funny amount
-  if (!Number.isNaN(delayStart))
-    while (((delayStart - offset) / finger_width + reverseDelay) % 2 <= 1) {
-      delayStart += finger_width / 3;
-    }
-  if (!Number.isNaN(delayEnd))
-    while (
-      delayEnd > 0 &&
-      ((delayEnd - offset) / finger_width + reverseDelay) % 2 <= 1
-    ) {
-      delayEnd -= finger_width / 3;
-    }
-
-  // First cut on boundary
-  if (
-    on_outer ^
-    end_anchor ^
-    (((delayStart - offset) / finger_width) % 2 > 1)
-  ) {
-    commands.push(`
-      L ${start[0]} ${start[1]}
-    `);
-  } else {
-    commands.push(`
-      L ${start[0] + in_cut[0]} ${start[1] + in_cut[1]}
-    `);
-  }
-
-  for (
-    let i = end_anchor ? 0 : 1;
-    (i + offset / finger_width) * finger_width < length - 0.0001;
-    i++
-  ) {
-    const i1 = i + offset / finger_width;
-    if (i1 > delayEnd / finger_width) continue;
-    if (!on_outer) {
-      // outwards cut
-      commands.push(`
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-  
-          L ${
-            start[0] + i1 * finger_width * dir[0] + in_cut[0] + corner_cut_b[0]
-          }
-            ${
-              start[1] +
-              i1 * finger_width * dir[1] +
-              in_cut[1] +
-              corner_cut_b[1]
-            }
-  
-  
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-
-          
-          L ${start[0] + i1 * finger_width * dir[0]}
-            ${start[1] + i1 * finger_width * dir[1]}
-        `);
-    } else {
-      // inwards cut
-      commands.push(`
-          L ${start[0] + i1 * finger_width * dir[0]}
-            ${start[1] + i1 * finger_width * dir[1]}
-                  
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-  
-          L ${
-            start[0] + i1 * finger_width * dir[0] + in_cut[0] + corner_cut_a[0]
-          }
-            ${
-              start[1] +
-              i1 * finger_width * dir[1] +
-              in_cut[1] +
-              corner_cut_a[1]
-            }
-  
-          L ${start[0] + i1 * finger_width * dir[0] + in_cut[0]}
-            ${start[1] + i1 * finger_width * dir[1] + in_cut[1]}
-      `);
-    }
-    on_outer = !on_outer;
-    if (i1 <= delayStart / finger_width) commands.pop();
-  }
-
-  // last cut on boundary
-  if (on_outer) {
-    commands.push(`
-      L ${end[0]} ${end[1]}
-    `);
-  } else {
-    commands.push(`
-      L ${end[0] + in_cut[0]} ${end[1] + in_cut[1]}
-    `);
-  }
-  return commands.join();
+    const part = (name, count, outline, { joints = [], openings = [], circles = [] } = {}) => ({
+      name,
+      count,
+      outline: offsetLoop(outline, kerf / 2),
+      joints: joints.map((l) => offsetLoop(l, -kerf / 2)),
+      openings: openings.map((l) => offsetLoop(l, -kerf / 2)),
+      circles: circles.map(([x, y, r]) => [x, y, r - kerf / 2])
+    });
+    return {
+      side: part("side", 4, side),
+      top: part("top", 1, rect(-t, -t, W + t, W + t), {
+        joints: slots(topTabs),
+        openings: [rect(2 * t, 2 * t, W - 2 * t, W - 2 * t)]
+      }),
+      bottom: part("bottom", 1, rect(-t, -t, W + t, W + t), {
+        joints: [...footSlots, ...slots(bottomTabs)],
+        circles: drains
+      }),
+      cap: part("cap", 1, rect(-lip, -lip, W + lip, W + lip), { openings: [opening] }),
+      tray: part("saucer-tray", 1, rect(-lip - extension, -lip - extension, length + lip + extension, W + lip + extension), {
+        joints: row(footSlots)
+      }),
+      ring: part("saucer-ring", 1, rect(-lip, -lip, length + lip, W + lip), { openings: row([opening]) })
+    };
+  };
+};
+const _pottabs = function _tabCells(){return(
+(from, to, fingerWidth) => {
+  // Every second cell of an odd number of equal cells, so both ends are gaps
+  const cells = Math.max(3, 2 * Math.round(((to - from) / fingerWidth - 1) / 2) + 1);
+  const size = (to - from) / cells;
+  return Array.from({ length: (cells - 1) / 2 }, (_, i) => [from + (2 * i + 1) * size, from + (2 * i + 2) * size]);
 }
 )};
-const _1mbxjxm = function _fingers_clockwise_v1_preview(finger_clockwise_v1_config,htl,units,finger_clockwise_v1)
-{
-  const total_width = 100;
-  const total_height = 100;
-
-  const { x0, x1, y0, y1 } = finger_clockwise_v1_config;
-  return htl.svg`<div 
-    style="
-            width: ${total_width}${units};
-            height: ${total_height}${units};
-            padding: 5px;
-    ">
-    <svg  class="lzr"
-          filename="nozzle_end"
-          width="${total_width}${units}"
-          height="${total_height}${units}"
-          viewBox="0 0 ${total_width} ${total_height}">
-      <path stroke="red" fill="white" d="
-        M ${x0} ${y0} 
-        ${finger_clockwise_v1([x0, y0], [x1, y1], finger_clockwise_v1_config)} 
-      "/>
-  </div>`;
-};
-const _51jv8s = function _finger_clockwise_v1_config(Inputs){return(
-Inputs.form({
-  x0: Inputs.range([0, 100], {
-    label: "x0",
-    value: 10
-  }),
-  y0: Inputs.range([0, 100], {
-    label: "y0",
-    value: 10
-  }),
-  x1: Inputs.range([0, 100], {
-    label: "x0",
-    value: 80
-  }),
-  y1: Inputs.range([0, 100], {
-    label: "y1",
-    value: 10
-  }),
-  offset: Inputs.range([-10, 10], {
-    label: "offset",
-    value: 0
-  }),
-  finger_depth: Inputs.range([0, 10], {
-    label: "finger_depth",
-    value: 2.1
-  }),
-  finger_width: Inputs.range([0, 10], {
-    label: "finger_width",
-    value: 2
-  }),
-  cut_correction: Inputs.range([0, 10], {
-    label: "cut_correction",
-    value: 0.1
-  }),
-  end_anchor: Inputs.toggle({
-    label: "end_anchor",
-    value: false
-  }),
-  reverse: Inputs.toggle({
-    label: "reverse",
-    value: false
-  }),
-  delayStart: Inputs.range([0, 100], {
-    label: "delay start",
-    value: 0
-  }),
-  delayEnd: Inputs.range([0, 100], {
-    label: "delay end",
-    value: 90
-  }),
-  reverseDelay: Inputs.toggle({
-    label: "reverse delay",
-    value: false
-  }),
-  debug: Inputs.toggle({
-    label: "debug",
-    value: false
-  })
-})
+const _potoff = function _offsetLoop(){return(
+(points, distance) => {
+  // Move every edge outwards by distance (inwards when negative), after dropping repeated and in-line points
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9;
+  const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+  let loop = points.filter((p, i) => !same(p, points[(i + 1) % points.length]));
+  loop = loop.filter((p, i) => Math.abs(cross(loop.at(i - 1), p, loop[(i + 1) % loop.length])) > 1e-9);
+  if (!distance) return loop;
+  const area = loop.reduce((s, [x, y], i) => {
+    const [u, v] = loop[(i + 1) % loop.length];
+    return s + x * v - u * y;
+  }, 0);
+  const k = distance * Math.sign(area);
+  const normal = (a, b) => {
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    return [(b[1] - a[1]) / l, (a[0] - b[0]) / l];
+  };
+  return loop.map((p, i) => {
+    const a = normal(loop.at(i - 1), p);
+    const b = normal(p, loop[(i + 1) % loop.length]);
+    const s = k / (1 + a[0] * b[0] + a[1] * b[1]);
+    return [p[0] + s * (a[0] + b[0]), p[1] + s * (a[1] + b[1])];
+  });
+}
 )};
-const _zf3eaj = (G, _) => G.input(_);
+const _potpath = function _partPath(){return(
+(part) => {
+  const number = (v) => String(+v.toFixed(3));
+  const loop = (points) => "M " + points.map((p) => p.map(number).join(" ")).join(" L ") + " Z";
+  return [part.outline, ...part.joints, ...part.openings].map(loop).join(" ");
+}
+)};
+const _potdraw = function _drawPart(htl,partPath)
+{
+  return (part, { margin = 5 } = {}) => {
+    const xs = part.outline.map((p) => p[0]);
+    const ys = part.outline.map((p) => p[1]);
+    const x = Math.min(...xs) - margin;
+    const y = Math.min(...ys) - margin;
+    const w = Math.max(...xs) + margin - x;
+    const h = Math.max(...ys) + margin - y;
+    const svg = htl.svg`<svg
+      xmlns="http://www.w3.org/2000/svg"
+      class="lzr"
+      filename=${part.name}
+      width=${w + "mm"}
+      height=${h + "mm"}
+      viewBox=${[x, y, w, h].join(" ")}
+      fill="none"
+      stroke="red"
+      stroke-width="0.4"
+    ><path d=${partPath(part)} />${part.circles.map(([cx, cy, r]) => htl.svg`<circle cx=${cx} cy=${cy} r=${r} />`)}</svg>`;
+    const file = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    return htl.html`<div style="overflow: auto">${svg}<div><a download=${part.name + ".svg"} href=${file}>Save ${part.name}.svg</a></div></div>`;
+  };
+};
+const _pottests = function _28(md){return(
+md`## Tests
+
+They put the cut parts together in space and look for wood that overlaps and for holes in the joints.`
+)};
+const _potsweep = function _testPots()
+{
+  const pots = [{}, { width: 91 }, { width: 93 }, { width: 100, height: 140 }, { thickness: 4 }, { thickness: 6, fingerWidth: 12 }, { thickness: 2.7 }];
+  // the ends of every slider
+  for (const width of [60, 300])
+    for (const height of [60, 300])
+      for (const thickness of [1, 10])
+        for (const ratio of [1, 5])
+          for (const foot of [5, 20])
+            pots.push({ width, height, thickness, fingerWidth: ratio * thickness, footHeight: foot, footWidth: foot, drainRadius: 10 });
+  return pots.map((p) => ({ width: 90, height: 90, thickness: 3, footHeight: 10, pots: 2, gap: 4, ...p }));
+};
+const _potunder = function _undersideOf(){return(
+({ height, thickness, footHeight }) =>
+  // of the bottom plate, measured down from the top
+  height - Math.max(footHeight, thickness + 1)
+)};
+const _potsolid = function _isWood(){return(
+(part, x, y) => {
+  const inside = (points) => {
+    let odd = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const [a, b] = points[i];
+      const [c, d] = points[j];
+      if (b > y !== d > y && x < ((c - a) * (y - b)) / (d - b) + a) odd = !odd;
+    }
+    return odd;
+  };
+  return (
+    inside(part.outline) &&
+    !part.joints.some(inside) &&
+    !part.openings.some(inside) &&
+    !part.circles.some(([cx, cy, r]) => Math.hypot(x - cx, y - cy) < r)
+  );
+}
+)};
+const _potwalls = function _wallsAt(isWood)
+{
+  // How many of the four sides have wood at x, y (from above) and z (down from the top)
+  return (side, { width: W, thickness: t }, x, y, z) =>
+    (y > W - t && y < W && isWood(side, x, z)) +
+    (x > W - t && x < W && isWood(side, W - y, z)) +
+    (y > 0 && y < t && isWood(side, W - x, z)) +
+    (x > 0 && x < t && isWood(side, y, z));
+};
+const _potrandom = function _testPoints()
+{
+  // Repeatable random numbers from 0 to 1, three at a time
+  return (count, seed = 1) => {
+    const next = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    return Array.from({ length: count }, () => [next(), next(), next()]);
+  };
+};
+const _pott1 = function _test_walls_meet_at_the_corners(testPots,plantPot,testPoints,wallsAt,undersideOf)
+{
+  for (const pot of testPots) {
+    const { side } = plantPot(pot);
+    const { width: W, height: H, thickness: t } = pot;
+    for (const [a, b, c] of testPoints(400)) {
+      // one corner post, from under the top plate to the table
+      const [x, y, z] = [a * t, b * t, t + c * (H - t)];
+      const n = wallsAt(side, pot, x, y, z);
+      if (n !== 1) throw new Error(`${n} sides have wood at ${[x, y, z]} in ${JSON.stringify(pot)}`);
+    }
+    for (const [a, b, c] of testPoints(400, 2)) {
+      const [x, y, z] = [a * W, b * t, t + c * (undersideOf(pot) - 2 * t)];
+      const n = wallsAt(side, pot, x, y, z);
+      if (n !== 1) throw new Error(`${n} sides have wood at ${[x, y, z]} in ${JSON.stringify(pot)}`);
+    }
+  }
+  return `${testPots.length} pots`;
+};
+const _pott2 = function _test_tabs_fill_the_slots(testPots,plantPot,testPoints,wallsAt,isWood,undersideOf)
+{
+  for (const pot of testPots) {
+    const { side, top, bottom } = plantPot(pot);
+    const { width: W, thickness: t } = pot;
+    for (const [plate, z0] of [[top, 0], [bottom, undersideOf(pot) - t]]) {
+      for (const [a, b, c] of testPoints(1500)) {
+        // the band of the plate that the wall passes through
+        const [x, y, z] = [a * W, b * t, z0 + c * t];
+        const n = wallsAt(side, pot, x, y, z) + isWood(plate, x, y);
+        if (n !== 1) throw new Error(`${plate.name}: ${n} parts have wood at ${[x, y, z]} in ${JSON.stringify(pot)}`);
+      }
+    }
+  }
+  return `${testPots.length} pots`;
+};
+const _pott3 = function _test_feet_stand_in_the_saucer(testPots,plantPot,testPoints,wallsAt,isWood,undersideOf)
+{
+  let feet = 0;
+  for (const pot of testPots) {
+    const { side, tray, ring } = plantPot(pot);
+    const { width: W, height: H, thickness: t, pots, gap } = pot;
+    const pitch = W + 2 * t + gap;
+    if (undersideOf(pot) >= H - t) throw new Error("the bottom plate rests on the tray in " + JSON.stringify(pot));
+    for (const [a, b, c] of testPoints(1500)) {
+      const [x, y, z] = [a * W, b * t, H - c * t];
+      if (!wallsAt(side, pot, x, y, z)) continue;
+      feet++;
+      for (let i = 0; i < pots; i++) {
+        const at = JSON.stringify([i, x, y, z]) + " in " + JSON.stringify(pot);
+        if (isWood(tray, x + i * pitch, y)) throw new Error("the tray is in the way of a foot at " + at);
+        if (!isWood(ring, x + i * pitch, y)) throw new Error("no ring under a foot at " + at);
+      }
+    }
+  }
+  if (!feet) throw new Error("no point was in a foot");
+  return `${feet} points in feet`;
+};
+const _pott7 = function _test_pots_stand_side_by_side(testPots,plantPot)
+{
+  const left = (points) => Math.min(...points.map((p) => p[0]));
+  const right = (points) => Math.max(...points.map((p) => p[0]));
+  for (const pot of testPots) {
+    const { bottom, tray } = plantPot(pot);
+    // a pot has four foot slots, so slot 4 is the first one of the second pot
+    const pitch = left(tray.joints[4]) - left(tray.joints[0]);
+    const space = pitch - (right(bottom.outline) - left(bottom.outline));
+    if (Math.abs(space - pot.gap) > 1e-6) throw new Error(`${space} mm between two pots in ${JSON.stringify(pot)}`);
+  }
+  return `${testPots.length} pots`;
+};
+const _pott4 = function _test_lines_do_not_cross(testPots,plantPot)
+{
+  const side = (a, b, c) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+  const circle = ([x, y, r]) =>
+    Array.from({ length: 24 }, (_, i) => [x + r * Math.cos((i * Math.PI) / 12), y + r * Math.sin((i * Math.PI) / 12)]);
+  let parts = 0;
+  for (const pot of testPots)
+    for (const kerf of [0, 0.5])
+      for (const part of Object.values(plantPot({ ...pot, kerf }))) {
+        const loops = [part.outline, ...part.joints, ...part.openings, ...part.circles.map(circle)];
+        const lines = loops.flatMap((l) => l.map((p, i) => [p, l[(i + 1) % l.length]]));
+        lines.forEach(([a, b], i) => {
+          for (let j = i + 1; j < lines.length; j++) {
+            const [c, d] = lines[j];
+            if (Math.max(a[0], b[0]) < Math.min(c[0], d[0]) || Math.max(c[0], d[0]) < Math.min(a[0], b[0])) continue;
+            if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0)
+              throw new Error(`${part.name}: ${[a, b]} crosses ${[c, d]} in ${JSON.stringify({ ...pot, kerf })}`);
+          }
+        });
+        parts++;
+      }
+  return `${parts} parts`;
+};
+const _pott5 = function _test_kerf_tightens_the_joints(plantPot)
+{
+  const size = (points, axis) => Math.max(...points.map((p) => p[axis])) - Math.min(...points.map((p) => p[axis]));
+  const exact = plantPot();
+  const cut = plantPot({ kerf: 0.2 });
+  const near = (got, want, what) => {
+    if (Math.abs(got - want) > 1e-6) throw new Error(`${what}: ${got}, expected ${want}`);
+  };
+  near(size(cut.side.outline, 0) - size(exact.side.outline, 0), 0.2, "growth of the side");
+  near(size(cut.top.joints[0], 1), 2.8, "width of a slot for 3 mm wood");
+  near(cut.bottom.circles[0][2], 5.9, "radius of a drain hole");
+  return "outline +0.2, slot -0.2";
+};
+const _pott6 = function _test_drawing_is_the_part_in_mm(plantPot,drawPart)
+{
+  const drawing = drawPart(plantPot({ width: 100, thickness: 4 }).bottom);
+  const svg = drawing.querySelector("svg");
+  // 100 wide, 4 past the walls and 5 of margin on both sides
+  if (svg.getAttribute("width") !== "118mm") throw new Error("width is " + svg.getAttribute("width"));
+  if (svg.getAttribute("viewBox") !== "-9 -9 118 118") throw new Error("viewBox is " + svg.getAttribute("viewBox"));
+  const d = svg.querySelector("path").getAttribute("d");
+  if (!/^(M [-\d.]+ [-\d.]+( L [-\d.]+ [-\d.]+)+ Z ?)+$/.test(d)) throw new Error("path is not a list of closed outlines");
+  if (svg.querySelectorAll("circle").length !== 5) throw new Error("not 5 drain holes");
+  const link = drawing.querySelector("a[download='bottom.svg']");
+  const file = decodeURIComponent(link.getAttribute("href"));
+  if (!file.startsWith("data:image/svg+xml,<svg") || !file.includes('width="118mm"') || !file.includes(d)) throw new Error("the saved file is not the drawing");
+  return "118mm";
+};
 
 export default function define(runtime, observer) {
   const main = runtime.module();
@@ -951,44 +463,45 @@ export default function define(runtime, observer) {
     main.variable(observer(name)).define(name, deps, fn).pid = pid;
   };
 
-  main.define("module d/2320fab09283ad21.js?v=4&resolutions=9db5cebfe7dcda5f@602", async () => runtime.module((await import("/d/2320fab09283ad21.js?v=4&resolutions=9db5cebfe7dcda5f@602.js?v=4")).default));  
   $def("_e82nxn", null, ["md"], _e82nxn);  
-  $def("_18ve0s0", "viewof width", ["Inputs"], _18ve0s0);  
-  $def("_18yi11m", "width", ["Generators","viewof width"], _18yi11m);  
+  $def("_potdims", "viewof dimensions", ["Inputs"], _potdims);  
+  $def("_potdimv", "dimensions", ["Generators","viewof dimensions"], _potdimv);  
+  $def("_potnotes", null, ["md"], _potnotes);  
   $def("_1389ora", null, ["md"], _1389ora);  
-  $def("_u2ge3q", "pot_side", ["width","htl","units","finger_clockwise_v1"], _u2ge3q);  
+  $def("_u2ge3q", "pot_side", ["drawPart","parts"], _u2ge3q);  
   $def("_12lymt5", null, ["md"], _12lymt5);  
-  $def("_1mf1jvh", "pot_top", ["width","htl","units","mortise_clockwise_v1"], _1mf1jvh);  
+  $def("_1mf1jvh", "pot_top", ["drawPart","parts"], _1mf1jvh);  
   $def("_9g5ror", null, ["md"], _9g5ror);  
-  $def("_1lspqoj", "pot_bottom", ["width","htl","units","mortise_clockwise_v1"], _1lspqoj);  
+  $def("_1lspqoj", "pot_bottom", ["drawPart","parts"], _1lspqoj);  
   $def("_1so5ece", null, ["md"], _1so5ece);  
-  $def("_wu5u7", "pot_cap", ["width","htl","units"], _wu5u7);  
+  $def("_wu5u7", "pot_cap", ["drawPart","parts"], _wu5u7);  
   $def("_1plj4kf", null, ["md"], _1plj4kf);  
   $def("_1kbzws8", "viewof n", ["Inputs"], _1kbzws8);  
   $def("_1ydeilc", "n", ["Generators","viewof n"], _1ydeilc);  
   $def("_123rney", "viewof extension", ["Inputs"], _123rney);  
   $def("_1plqgqn", "extension", ["Generators","viewof extension"], _1plqgqn);  
-  $def("_acn27w", "saucer_main", ["width","n","htl","units","extension"], _acn27w);  
-  $def("_rzflzq", "saucer_top", ["width","n","htl","units"], _rzflzq);  
-  $def("_fy74h5", null, ["md"], _fy74h5);  
-  main.define("art", ["module d/2320fab09283ad21.js?v=4&resolutions=9db5cebfe7dcda5f@602", "@variable"], (_, v) => v.import("art", _));  
-  $def("_1wdorsv", "plant", ["art"], _1wdorsv);  
-  $def("_8rla29", null, ["art"], _8rla29);  
-  $def("_fo6cls", "plantURL", ["art"], _fo6cls);  
-  $def("_1sgrudy", null, ["md"], _1sgrudy);  
-  $def("_1ntev3j", "material_thickness", [], _1ntev3j);  
-  $def("_l7xmki", "units", [], _l7xmki);  
-  $def("_2ji7b4", "distance2DSquared", [], _2ji7b4);  
-  $def("_vs1pmn", "mod", [], _vs1pmn);  
-  $def("_13hvxjo", null, ["md"], _13hvxjo);  
-  $def("_ub9x30", "mortise_clockwise_v1", ["distance2DSquared","material_thickness","mod"], _ub9x30);  
-  $def("_1qlyuni", "mortise_clockwise_v1_preview", ["mortise_clockwise_v1_config","htl","units","mortise_clockwise_v1"], _1qlyuni);  
-  $def("_2mjta4", "viewof mortise_clockwise_v1_config", ["Inputs"], _2mjta4);  
-  $def("_13fkyid", "mortise_clockwise_v1_config", ["Generators","viewof mortise_clockwise_v1_config"], _13fkyid);  
-  $def("_1w0r9rn", null, ["md"], _1w0r9rn);  
-  $def("_e3vdkz", "finger_clockwise_v1", ["distance2DSquared","material_thickness","mod"], _e3vdkz);  
-  $def("_1mbxjxm", "fingers_clockwise_v1_preview", ["finger_clockwise_v1_config","htl","units","finger_clockwise_v1"], _1mbxjxm);  
-  $def("_51jv8s", "viewof finger_clockwise_v1_config", ["Inputs"], _51jv8s);  
-  $def("_zf3eaj", "finger_clockwise_v1_config", ["Generators","viewof finger_clockwise_v1_config"], _zf3eaj);  
+  $def("_acn27w", "saucer_main", ["drawPart","parts"], _acn27w);  
+  $def("_rzflzq", "saucer_top", ["drawPart","parts"], _rzflzq);  
+  $def("_potusage", null, ["md"], _potusage);  
+  $def("_potparts", "parts", ["plantPot","dimensions","n","extension"], _potparts);  
+  $def("_pothow", null, ["md"], _pothow);  
+  $def("_potfn", "plantPot", ["tabCells","offsetLoop"], _potfn);  
+  $def("_pottabs", "tabCells", [], _pottabs);  
+  $def("_potoff", "offsetLoop", [], _potoff);  
+  $def("_potpath", "partPath", [], _potpath);  
+  $def("_potdraw", "drawPart", ["htl","partPath"], _potdraw);  
+  $def("_pottests", null, ["md"], _pottests);  
+  $def("_potsweep", "testPots", [], _potsweep);  
+  $def("_potunder", "undersideOf", [], _potunder);  
+  $def("_potsolid", "isWood", [], _potsolid);  
+  $def("_potwalls", "wallsAt", ["isWood"], _potwalls);  
+  $def("_potrandom", "testPoints", [], _potrandom);  
+  $def("_pott1", "test_walls_meet_at_the_corners", ["testPots","plantPot","testPoints","wallsAt","undersideOf"], _pott1);  
+  $def("_pott2", "test_tabs_fill_the_slots", ["testPots","plantPot","testPoints","wallsAt","isWood","undersideOf"], _pott2);  
+  $def("_pott3", "test_feet_stand_in_the_saucer", ["testPots","plantPot","testPoints","wallsAt","isWood","undersideOf"], _pott3);  
+  $def("_pott7", "test_pots_stand_side_by_side", ["testPots","plantPot"], _pott7);  
+  $def("_pott4", "test_lines_do_not_cross", ["testPots","plantPot"], _pott4);  
+  $def("_pott5", "test_kerf_tightens_the_joints", ["plantPot"], _pott5);  
+  $def("_pott6", "test_drawing_is_the_part_in_mm", ["plantPot","drawPart"], _pott6);  
   return main;
 }
