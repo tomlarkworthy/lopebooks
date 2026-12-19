@@ -35,9 +35,9 @@ The publish job compares only the core ones.
 ## Where these came from
 
 Added 2026-12-19. `lazer-cut-plant-pot` and `footer` are from the plant pot's notebook, the others from
-`notebooks/@tomlarkworthy_lazer-cut-shell-joints.html`, which is an export of version 12061 of
-[lazer-cut-shell-joints](https://observablehq.com/@tomlarkworthy/lazer-cut-shell-joints) with changes that ObservableHQ
-does not have. Edit the notebook here: a new export from ObservableHQ would lose them until they are pushed there.
+`notebooks/@tomlarkworthy_lazer-cut-shell-joints.html`. Both notebooks below were exported from ObservableHQ and then changed
+here. The same changes were pushed to [lazer-cut-shell-joints](https://observablehq.com/@tomlarkworthy/lazer-cut-shell-joints)
+(version 12067) and [single-stroke-font](https://observablehq.com/@tomlarkworthy/single-stroke-font) (version 565) on 2026-12-19.
 
 - `lazer-cut-shell-joints` makes its zip with `@tomlarkworthy/jszip-3-10-1`. With `@fil/jszip` the download button
   failed in lopecode with `invalid module`. Its import of `extra_excludes`, which `robocoop` does not define, is gone, and its
