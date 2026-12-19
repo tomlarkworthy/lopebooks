@@ -37,7 +37,7 @@ The publish job compares only the core ones.
 Added 2026-12-19. `lazer-cut-plant-pot` is from its own notebook, the others from
 `notebooks/@tomlarkworthy_lazer-cut-shell-joints.html`. The three modules below were exported from ObservableHQ and then changed
 here. The same changes were pushed there on 2026-12-19:
-[lazer-cut-plant-pot](https://observablehq.com/@tomlarkworthy/lazer-cut-plant-pot) (version 660),
+[lazer-cut-plant-pot](https://observablehq.com/@tomlarkworthy/lazer-cut-plant-pot) (version 672),
 [lazer-cut-shell-joints](https://observablehq.com/@tomlarkworthy/lazer-cut-shell-joints) (version 12067) and
 [single-stroke-font](https://observablehq.com/@tomlarkworthy/single-stroke-font) (version 565).
 
