@@ -9174,6 +9174,10 @@ const _foccomposertest = async function _test_focComposer_images(focComposerCss,
   // A composer with a stub session and post: an image pasted and one dropped
   // reach focPostMessage as files, and the strip empties after the post. The
   // box is out of sight and is never focused, so a reader's focus stays put.
+  // An image over focConfig.maxImageBytes is refused with a plain message.
+  // A host whose DataTransfer takes no File (happy-dom) cannot paste or drop one.
+  try { new window.DataTransfer().items.add(new window.File([new Uint8Array([1])], "probe.png", { type: "image/png" })); }
+  catch (e) { return "skipped: DataTransfer.items.add rejects File in this host"; }
   let ended;
   const ends = new Promise((r) => { ended = r; });
   const posted = [];
@@ -9181,12 +9185,12 @@ const _foccomposertest = async function _test_focComposer_images(focComposerCss,
   const composer = focComposerWith({ focComposerCss, prosemirror, editableSchema, currentSession: { did: "did:plc:t", handle: "t.test" },
     focPostMessage: post, focEditMessage: async () => null, focPostToDoc, linkifyPastedUrl, focImageFiles,
     focMembers: async () => [], focMentionMatches: () => [], focResolveHandle: async () => null,
-    focConfig: { bskyProfile: "https://bsky.app/profile/" }, invalidation: ends });
+    focConfig: { bskyProfile: "https://bsky.app/profile/", maxImageBytes: 100 }, invalidation: ends });
   const wrap = composer({ channelRkey: "test-images" });
   wrap.style.cssText = "position:fixed;left:0;top:0;width:400px;opacity:0";
   document.body.appendChild(wrap);
   try {
-    const file = (name) => new window.File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" });
+    const file = (name, size = 4) => new window.File([new Uint8Array(size)], name, { type: "image/png" });
     const dt = (f) => { const d = new window.DataTransfer(); d.items.add(f); return d; };
     const pm = wrap.querySelector(".ProseMirror");
     pm.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: dt(file("pasted.png")), bubbles: true, cancelable: true }));
@@ -9194,6 +9198,10 @@ const _foccomposertest = async function _test_focComposer_images(focComposerCss,
     pm.dispatchEvent(new window.DragEvent("drop", { dataTransfer: dt(file("dropped.png")), clientX: r.left + 5, clientY: r.top + 5, bubbles: true, cancelable: true }));
     const shown = wrap.querySelectorAll(".fc-composer-file").length;
     if (shown !== 2) throw new Error("strip shows " + shown);
+    pm.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: dt(file("big.png", 200)), bubbles: true, cancelable: true }));
+    const said = wrap.querySelector(".fc-composer-status");
+    if (wrap.querySelectorAll(".fc-composer-file").length !== 2) throw new Error("an image over the limit was taken");
+    if (said.textContent !== "big.png is 200 bytes; an image can be at most 100 bytes." || !said.classList.contains("err")) throw new Error("over the limit: " + said.textContent);
     [...wrap.querySelectorAll(".fc-send")].find((b) => b.textContent === "Post").click();
     await new Promise((r) => requestAnimationFrame(r));
     const names = posted.length ? posted[0].files.map((f) => f.name).join() : "";
@@ -9376,11 +9384,19 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
         return item;
       }));
     };
+    // An image over focConfig.maxImageBytes is left out, and the status says so.
+    const limit = focConfig.maxImageBytes ?? 5 * 1024 * 1024;
+    const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " bytes";
     const addFiles = (list) => {
       const images = focImageFiles(list);
       if (!images.length) return false;
-      files.push(...images);
+      const big = images.filter((f) => f.size > limit);
+      files.push(...images.filter((f) => !(f.size > limit)));
       showFiles();
+      if (big.length) {
+        status.classList.add("err");
+        status.textContent = big.map((f) => (f.name || "An image") + " is " + size(f.size)).join(", ") + "; an image can be at most " + size(limit) + ".";
+      }
       return true;
     };
     bar.append(hint, status);
@@ -9490,8 +9506,9 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
       const now = mentionAt(v.state);
       if (!now || now.from !== at.from || now.q !== at.q) return;
       const s = editableSchema;
+      // The title is the text picked: focDocToPost writes the mention only while the text is still it.
       const tr = v.state.tr.replaceWith(at.from, at.to, [
-        s.text("@" + p.handle, [s.marks.link.create({ href: focConfig.bskyProfile + did })]), s.text(" ")]);
+        s.text("@" + p.handle, [s.marks.link.create({ href: focConfig.bskyProfile + did, title: "@" + p.handle })]), s.text(" ")]);
       tr.setStoredMarks([]);
       v.dispatch(tr.scrollIntoView());
     };
@@ -19804,6 +19821,9 @@ const _1ocuwnz = function _focConfig() {return ({
   colibriApp: "https://colibri.social/app/c/did:plc:dl3d3fftr4tk3yf3xqxouus7/text/",
   pdsls: "https://pdsls.dev/at://did:plc:4gcxakknd6hxtnhf33miwsob/social.colibri.message/",
   bskyProfile: "https://bsky.app/profile/",
+  // The largest image the composer takes, in bytes: the reference PDS's default
+  // blob limit. A PDS with a lower one answers 413, which the post says plainly.
+  maxImageBytes: 5 * 1024 * 1024,
   idbName: "foc-viewer",
   idbStore: "payload",
   idbKey: "archive-v1"
@@ -21086,35 +21106,43 @@ const _19qgt1t = function _focDocToPost(focConfig) {
   // social.colibri.message carries. Marks become byte-range facets, so no
   // markdown syntax survives into the record: Colibri and Slack both render
   // from facets, not from asterisks.
-  // A mention is a link mark over "@handle" whose href is a DID's profile URL,
-  // focConfig.bskyProfile + did. It becomes a #mention facet with that DID, in
-  // the shape Colibri writes. `code` holds the byte ranges of code blocks, where
-  // focTypedMentions finds no handle.
+  // A mention is a link mark whose href is a DID's profile URL,
+  // focConfig.bskyProfile + did, and whose title is the text it was made over,
+  // "@handle". It becomes a #mention facet with that DID, in the shape Colibri
+  // writes, while the text under it is still its title. Text typed into a
+  // mention changes it, and the changed text is posted plain: focTypedMentions
+  // may resolve it as a handle. `code` holds the byte ranges of code blocks,
+  // where focTypedMentions finds no handle.
   const enc = new window.TextEncoder();
   const KIND = { strong: "bold", em: "italic", code: "code", link: "link" };
   const profile = focConfig.bskyProfile;
-  const mentionDid = (node, m) => {
-    if (m.type.name !== "link" || !node.text.startsWith("@")) return null;
-    const href = String(m.attrs.href || "");
-    return href.startsWith(profile + "did:") ? href.slice(profile.length) : null;
-  };
+  const isMention = (m) => m.type.name === "link" && typeof m.attrs.title === "string" && m.attrs.title.startsWith("@")
+    && String(m.attrs.href || "").startsWith(profile + "did:");
   return (doc) => {
     let text = "";
     const facets = [];
     const code = [];
     const at = () => enc.encode(text).length;
+    // A mention mark over adjacent text nodes (part of it bold) is one run.
+    let run = null;
+    const endRun = () => {
+      if (run && run.text === run.mark.attrs.title) {
+        facets.push({ $type: "social.colibri.richtext.facet", index: { byteStart: run.byteStart, byteEnd: at() },
+          features: [{ $type: "social.colibri.richtext.facet#mention", did: String(run.mark.attrs.href).slice(profile.length) }] });
+      }
+      run = null;
+    };
     const inline = (node) => {
+      const mention = node.isText ? node.marks.find(isMention) : null;
+      if (run && !(mention && mention.eq(run.mark))) endRun();
+      if (mention && !run) run = { mark: mention, byteStart: at(), text: "" };
       if (node.isText) {
         const byteStart = at();
         text += node.text;
         const byteEnd = at();
+        if (mention) run.text += node.text;
         for (const m of node.marks) {
-          const did = mentionDid(node, m);
-          if (did) {
-            facets.push({ $type: "social.colibri.richtext.facet", index: { byteStart, byteEnd },
-              features: [{ $type: "social.colibri.richtext.facet#mention", did }] });
-            continue;
-          }
+          if (m === mention) continue;
           const kind = KIND[m.type.name];
           if (!kind) continue;
           const $type = "social.colibri.richtext.facet#" + kind;
@@ -21134,7 +21162,7 @@ const _19qgt1t = function _focDocToPost(focConfig) {
         code.push({ byteStart, byteEnd: at() });
         return;
       }
-      if (node.isTextblock) { node.forEach(inline); return; }
+      if (node.isTextblock) { node.forEach(inline); endRun(); return; }
       const bullet = node.type.name === "bullet_list";
       const ordered = node.type.name === "ordered_list";
       const quote = node.type.name === "blockquote";
@@ -21160,6 +21188,9 @@ const _focuploadwith = function _focUploadBlobWith() {return (function _focUploa
       headers: { "content-type": file.type || "application/octet-stream" },
       body: file
     });
+    if (res.status === 413) {
+      throw new Error((file.name || "The image") + " is too large for your PDS (" + (file.size / 1048576).toFixed(1) + " MB). Try a smaller image.");
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       throw new Error("uploadBlob " + res.status + " " + detail.slice(0, 300));
@@ -21230,7 +21261,11 @@ const _focposttest = async function _test_focPostMessage_image(focDocToPost,focC
   if (sent.repo !== sess.did) throw new Error("repo: " + sent.repo);
   if (JSON.stringify(sent.record.attachments) !== JSON.stringify([{ blob, name: "shot.png" }])) throw new Error("attachments: " + JSON.stringify(sent.record));
   if (JSON.stringify(sent.record.facets) !== JSON.stringify([typedMention])) throw new Error("typed mentions not applied: " + JSON.stringify(sent.record.facets));
-  return "image-only post: blob scope, uploadBlob, attachments, typed mentions";
+  // A PDS that refuses the blob as too large is said so plainly.
+  const tooBig = focUploadBlobWith({ xrpc: async () => new Response("request entity too large", { status: 413 }) });
+  const said = await tooBig(sess, file).then(() => "uploaded", (e) => e.message);
+  if (said !== "shot.png is too large for your PDS (0.0 MB). Try a smaller image.") throw new Error("413: " + said);
+  return "image-only post: blob scope, uploadBlob, attachments, typed mentions, a 413 said plainly";
 };
 const _focecho = function _focEcho() {
   // A message just written, shown to its author at once: it goes into the page's
@@ -21363,12 +21398,15 @@ const _focresolvehandle = function _focResolveHandle() {
 const _foctypedmentions = function _focTypedMentions(focResolveHandle) {
   // A handle typed whole, "@name.domain", and not picked from the list: resolved
   // at send and written as a #mention facet over its bytes. One that does not
-  // resolve, or that a facet or a code block already covers, stays plain text.
+  // resolve, or that a #mention, #link or #code facet or a code block already
+  // covers, stays plain text. Bold or italic does not cover a handle.
   // An "@" inside a word (an email address) is not a mention.
   const enc = new window.TextEncoder();
+  const COVER = new Set(["mention", "link", "code"]);
+  const covers = (f) => f.index && (f.features || []).some((x) => COVER.has(String(x.$type || "").split("#")[1]));
   return async (body, resolve = focResolveHandle) => {
     const text = body.text;
-    const ranges = body.facets.map((f) => f.index).filter(Boolean).concat(body.code || []);
+    const ranges = body.facets.filter(covers).map((f) => f.index).concat(body.code || []);
     const covered = (s, e) => ranges.some((r) => r.byteStart < e && s < r.byteEnd);
     const found = [];
     const token = /(^|[\s(])@([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/g;
@@ -21407,15 +21445,23 @@ const _foctypedmentionstest = async function _test_focTypedMentions(focTypedMent
   if (JSON.stringify(inCode.facets.map((f) => [f.index.byteStart, f.index.byteEnd])) !== "[[19,29]]") throw new Error("code block: " + JSON.stringify(inCode.facets));
   const plain = { text: "no handles here", facets: [] };
   if ((await focTypedMentions(plain, resolve)) !== plain) throw new Error("plain body not kept");
-  return "typed handles resolved, picked and unresolved left";
+  // Bold and italic over a handle leave it to resolve; a link or inline code over one keeps it text.
+  const styled = "@lark.test @root.test @lark.test @root.test";
+  const f = (s, kind) => ({ index: { byteStart: s, byteEnd: s + 10 }, features: [{ $type: "social.colibri.richtext.facet#" + kind, ...(kind === "link" ? { uri: "https://x.test" } : {}) }] });
+  const st = await focTypedMentions({ text: styled, facets: [f(0, "bold"), f(11, "italic"), f(22, "link"), f(33, "code")] }, resolve);
+  const ment = st.facets.filter((x) => x.features[0].did).map((x) => x.index.byteStart + ":" + x.features[0].did).join();
+  if (ment !== "0:did:plc:lark,11:did:plc:root") throw new Error("styled: " + ment);
+  if (st.facets.length !== 6) throw new Error("styled facets kept: " + st.facets.length);
+  return "typed handles resolved, picked and unresolved left; bold and italic do not cover";
 };
 const _focmentiondoctest = function _test_focDocToPost_mention(focDocToPost,focConfig,parseByline) {
   // focDocToPost needs a schema; the mention round trip with a stub of the
   // pieces it reads: a doc of one paragraph of text nodes.
-  const link = (href) => ({ type: { name: "link" }, attrs: { href } });
+  const link = (href, title = null) => ({ type: { name: "link" }, attrs: { href, title },
+    eq(o) { return o.type.name === "link" && o.attrs.href === href && o.attrs.title === title; } });
   const t = (text, marks = []) => ({ isText: true, text, marks });
   const para = { isTextblock: true, type: { name: "paragraph" }, forEach(f) { this.kids.forEach((k, i) => f(k, 0, i)); },
-    kids: [t("hi "), t("@lark.test", [link(focConfig.bskyProfile + "did:plc:lark")]), t(" and "),
+    kids: [t("hi "), t("@lark.test", [link(focConfig.bskyProfile + "did:plc:lark", "@lark.test")]), t(" and "),
       t("a site", [link(focConfig.bskyProfile + "did:plc:x")]), t(" \u{1F600} "), t("@x", [link("https://example.com")])] };
   const doc = { forEach(f) { f(para, 0, 0); } };
   const out = focDocToPost(doc);
@@ -21433,7 +21479,15 @@ const _focmentiondoctest = function _test_focDocToPost_mention(focDocToPost,focC
   if (parseByline(rec).did !== "did:plc:author") throw new Error("byline did: " + parseByline(rec).did);
   const bridged = { did: focConfig.botDid, value: { text: "@Tom: hi", facets: [{ index: { byteStart: 0, byteEnd: 4 }, features: [{ $type: "social.colibri.richtext.facet#mention", did: "did:plc:tom" }] }] } };
   if (parseByline(bridged).did !== "did:plc:tom") throw new Error("bridged byline did: " + parseByline(bridged).did);
-  return "mention link -> #mention facet; byline keeps the author";
+  // Text typed into a mention leaves no mention and no link: "@lark.tst" is not lark.
+  // A mention part bold is one run; a mention cut by other text is none.
+  const lark = link(focConfig.bskyProfile + "did:plc:lark", "@lark.test");
+  const bold = { type: { name: "strong" }, attrs: {} };
+  const p2 = { ...para, kids: [t("@lark.tst", [lark]), t(" "), t("@lark", [bold, lark]), t(".test", [lark]), t(" "), t("@la", [lark]), t("x"), t("rk.test", [lark])] };
+  const ed = focDocToPost({ forEach(f) { f(p2, 0, 0); } });
+  const edKinds = ed.facets.map((f) => f.features[0].$type.split("#")[1] + ":" + (f.features[0].did || "") + ":" + f.index.byteStart + "-" + f.index.byteEnd).join();
+  if (edKinds !== "bold::10-15,mention:did:plc:lark:10-20") throw new Error("edited mention: " + edKinds);
+  return "mention link -> #mention facet while its text is the handle; byline keeps the author";
 };
 const _focmemberstest = async function _test_focMembers(focConfig,focMembersWith) {
   // The member records' subjects, with handles from their profiles; one with no
@@ -21468,10 +21522,11 @@ const _foceditmentiontest = async function _test_focEditMessage_mention(focDocTo
     put = JSON.parse(init.body);
     return new Response(JSON.stringify({ uri: "at://did:plc:author/social.colibri.message/r1", cid: "bafynew" }), { status: 200 });
   };
-  const link = (href) => ({ type: { name: "link" }, attrs: { href } });
+  const link = (href, title = null) => ({ type: { name: "link" }, attrs: { href, title },
+    eq(o) { return o.type.name === "link" && o.attrs.href === href && o.attrs.title === title; } });
   const t = (x, marks = []) => ({ isText: true, text: x, marks });
   const para = { isTextblock: true, type: { name: "paragraph" }, forEach(f) { this.kids.forEach((k, i) => f(k, 0, i)); },
-    kids: [t("hi "), t("@lark.test", [link(focConfig.bskyProfile + "did:plc:lark")]), t(" see #general")] };
+    kids: [t("hi "), t("@lark.test", [link(focConfig.bskyProfile + "did:plc:lark", "@lark.test")]), t(" see #general")] };
   const doc = { forEach(f) { f(para, 0, 0); } };
   const echoed = [];
   const edit = focEditMessageWith({ focDocToPost, ensureScopes: async () => sess, xrpc: xrpcStub, focProfileName: async () => null,
@@ -21509,7 +21564,8 @@ const _focp2d = function _focPostToDoc(focConfig) {
         if (!name || !schema.marks[name]) continue;
         if (kind === "mention" && !(feat.did && text.slice(charAt(f.index.byteStart)).startsWith("@"))) continue;
         const href = kind === "mention" ? focConfig.bskyProfile + feat.did : feat.uri;
-        spans.push({ s: f.index.byteStart, e: f.index.byteEnd, mark: name === "link" ? schema.marks.link.create({ href }) : schema.marks[name].create() });
+        const title = kind === "mention" ? text.slice(charAt(f.index.byteStart), charAt(f.index.byteEnd)) : null;
+        spans.push({ s: f.index.byteStart, e: f.index.byteEnd, mark: name === "link" ? schema.marks.link.create({ href, title }) : schema.marks[name].create() });
       }
     }
     const marksAt = (i) => spans.filter((sp) => sp.s <= byteAt[i] && byteAt[i] < sp.e).map((sp) => sp.mark);
