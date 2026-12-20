@@ -9273,6 +9273,112 @@ const _focmentiontest = async function _test_focComposer_mention(focComposerCss,
     ended();
   }
 };
+const _focpastementiontest = async function _test_focComposer_paste_mention(focComposerCss,prosemirror,editableSchema,focPostToDoc,linkifyPastedUrl,focImageFiles,renderFacets,focDocToPost,focConfig,focComposerWith) {
+  // What renderFacets draws for a message, copied and pasted into the box,
+  // posts its mentions as #mention again, one partly bold among them. A pasted
+  // mention with a letter typed into it posts as text, and a link stays a link.
+  let ended;
+  const ends = new Promise((r) => { ended = r; });
+  const posted = [];
+  const post = async (args) => { posted.push(args); return { uri: "at://x/y/z" }; };
+  const composer = focComposerWith({ focComposerCss, prosemirror, editableSchema, currentSession: { did: "did:plc:t", handle: "t.test" },
+    focPostMessage: post, focEditMessage: async () => null, focPostToDoc, linkifyPastedUrl, focImageFiles,
+    focMembers: async () => [], focMentionMatches: () => [], focResolveHandle: async () => null, focConfig, invalidation: ends });
+  const wrap = composer({ channelRkey: "test-paste-mention" });
+  wrap.style.cssText = "position:fixed;left:0;top:200px;width:400px;opacity:0";
+  document.body.appendChild(wrap);
+  const frame = () => new Promise((r) => setTimeout(r, 20));
+  const F = (s, e, kind, extra = {}) => ({ index: { byteStart: s, byteEnd: e }, features: [{ $type: "social.colibri.richtext.facet#" + kind, ...extra }] });
+  const kinds = (doc) => focDocToPost(doc).facets.map((f) => f.features[0].$type.split("#")[1] + ":" + (f.features[0].did || f.features[0].uri) + ":" + f.index.byteStart + "-" + f.index.byteEnd).join();
+  try {
+    const v = wrap.editorView;
+    const paste = (html) => {
+      if (typeof v.pasteHTML === "function") return v.pasteHTML(html);
+      const dt = new window.DataTransfer();
+      dt.setData("text/html", html);
+      v.dom.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    };
+    // "hi @lark.test and @ivy.test see site", "@iv" bold.
+    const html = renderFacets("hi @lark.test and @ivy.test see site", [F(3, 13, "mention", { did: "did:plc:lark" }),
+      F(18, 21, "bold"), F(18, 27, "mention", { did: "did:plc:ivy" }), F(32, 36, "link", { uri: "https://example.com" })]);
+    paste(html);
+    await frame();
+    const text = focDocToPost(v.state.doc).text;
+    if (text !== "hi @lark.test and @ivy.test see site") throw new Error("pasted text: " + JSON.stringify(text) + " from " + html);
+    const got = kinds(v.state.doc);
+    if (got !== "mention:did:plc:lark:3-13,bold:undefined:18-21,mention:did:plc:ivy:18-27,link:https://example.com:32-36") throw new Error("pasted: " + got + " from " + html);
+    // A letter typed inside the pasted "@lark.test" makes it "@lark.tesxt": not lark.
+    v.dispatch(v.state.tr.insertText("x", 12));
+    await frame();
+    const edited = kinds(v.state.doc);
+    if (edited.includes("did:plc:lark")) throw new Error("edited: " + edited);
+    [...wrap.querySelectorAll(".fc-send")].find((b) => b.textContent === "Post").click();
+    await frame();
+    if (!posted.length) throw new Error("nothing posted");
+    if (kinds(posted[0].doc) !== edited) throw new Error("posted: " + kinds(posted[0].doc));
+    return "pasted mentions post as #mention; an edited one does not";
+  } finally {
+    wrap.remove();
+    ended();
+  }
+};
+const _focstatustest = async function _test_focComposer_status(focComposerCss,prosemirror,editableSchema,focPostToDoc,linkifyPastedUrl,focImageFiles,focComposerWith) {
+  // The status says what is true of the box: a refusal of a large image stays
+  // past the clear of an earlier "Posted", goes when an image that fits is
+  // added, and a size just over the limit does not read as the limit.
+  let ended;
+  const ends = new Promise((r) => { ended = r; });
+  const make = (maxImageBytes, rkey) => {
+    const composer = focComposerWith({ focComposerCss, prosemirror, editableSchema, currentSession: { did: "did:plc:t", handle: "t.test" },
+      focPostMessage: async () => ({ uri: "at://x/y/z" }), focEditMessage: async () => null, focPostToDoc, linkifyPastedUrl, focImageFiles,
+      focMembers: async () => [], focMentionMatches: () => [], focResolveHandle: async () => null,
+      focConfig: { bskyProfile: "https://bsky.app/profile/", maxImageBytes, postedMs: 30 }, invalidation: ends });
+    const wrap = composer({ channelRkey: rkey });
+    wrap.style.cssText = "position:fixed;left:0;top:300px;width:400px;opacity:0";
+    document.body.appendChild(wrap);
+    return wrap;
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const file = (name, size) => new window.File([new Uint8Array(size)], name, { type: "image/png" });
+  // A paste where the host's DataTransfer takes a File (Chromium); the box's own intake where it does not (happy-dom).
+  let pastes = true;
+  try { new window.DataTransfer().items.add(file("probe.png", 1)); } catch (e) { pastes = false; }
+  const add = (wrap, f) => {
+    if (!pastes) return wrap.addFiles([f]);
+    const d = new window.DataTransfer();
+    d.items.add(f);
+    wrap.querySelector(".ProseMirror").dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true }));
+  };
+  const small = make(100, "test-status");
+  const edge = make(1024 * 1024, "test-status-edge");
+  const open = make(null, "test-status-open");
+  try {
+    const said = small.querySelector(".fc-composer-status");
+    const refused = "big.png is 200 bytes; an image can be at most 100 bytes.";
+    add(small, file("big.png", 200));
+    if (said.textContent !== refused) throw new Error("refusal: " + said.textContent);
+    add(small, file("fits.png", 4));
+    if (said.textContent !== "" || said.classList.contains("err")) throw new Error("after an image that fits: " + said.textContent);
+    [...small.querySelectorAll(".fc-send")].find((b) => b.textContent === "Post").click();
+    await wait(10);
+    if (said.textContent !== "Posted") throw new Error("after the post: " + said.textContent);
+    add(small, file("big.png", 200));
+    await wait(80);
+    if (said.textContent !== refused || !said.classList.contains("err")) throw new Error("after Posted cleared: " + JSON.stringify(said.textContent));
+    add(edge, file("edge.png", 1024 * 1024 + 1));
+    const edgeSaid = edge.querySelector(".fc-composer-status").textContent;
+    if (edgeSaid !== "edge.png is 1.1 MB; an image can be at most 1.0 MB.") throw new Error("edge: " + edgeSaid);
+    // With no limit set, the composer takes the image and the PDS decides.
+    add(open, file("any.png", 200));
+    if (open.querySelectorAll(".fc-composer-file").length !== 1 || open.querySelector(".fc-composer-status").textContent) throw new Error("no limit: " + open.querySelector(".fc-composer-status").textContent);
+    return "refusal kept past Posted, cleared by an image that fits; " + edgeSaid + "; no limit set takes it";
+  } finally {
+    small.remove();
+    edge.remove();
+    open.remove();
+    ended();
+  }
+};
 const _16iylcvwith = function _focComposerWith() {return (function _focComposer({focComposerCss,prosemirror,editableSchema,currentSession,focPostMessage,focEditMessage,focPostToDoc,linkifyPastedUrl,focImageFiles,focMembers,focMentionMatches,focResolveHandle,focConfig,invalidation}) {
   // The editor is @tomlarkworthy/editable-md's, not a new one: same schema,
   // same serializer, same theme sheet. Only the plugin list is restated, because
@@ -9384,18 +9490,36 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
         return item;
       }));
     };
-    // An image over focConfig.maxImageBytes is left out, and the status says so.
-    const limit = focConfig.maxImageBytes ?? 5 * 1024 * 1024;
-    const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " bytes";
+    // The status line says one thing at a time. `say` replaces it and returns a
+    // token; `unsay(token)` clears it only while it still says that thing, so a
+    // late clear of "Posted" leaves a newer message alone.
+    let said = 0;
+    const say = (text, err = false) => {
+      status.classList.toggle("err", err);
+      status.textContent = text;
+      return ++said;
+    };
+    const unsay = (token) => { if (token === said) say(""); };
+    // An image over focConfig.maxImageBytes, when it is a number, is left out,
+    // and the status says so until the next image that fits is added, or the
+    // next post. A size is rounded up and the limit down, so the image never
+    // reads as the limit. With no number the member's PDS decides (a 413).
+    const limit = typeof focConfig.maxImageBytes === "number" ? focConfig.maxImageBytes : Infinity;
+    const size = (n, round) => n >= 1048576 ? (round(n * 10 / 1048576) / 10).toFixed(1) + " MB" : n >= 1024 ? round(n / 1024) + " KB" : n + " bytes";
+    let refusal = null;
     const addFiles = (list) => {
       const images = focImageFiles(list);
       if (!images.length) return false;
       const big = images.filter((f) => f.size > limit);
-      files.push(...images.filter((f) => !(f.size > limit)));
+      const fit = images.filter((f) => !(f.size > limit));
+      files.push(...fit);
       showFiles();
       if (big.length) {
-        status.classList.add("err");
-        status.textContent = big.map((f) => (f.name || "An image") + " is " + size(f.size)).join(", ") + "; an image can be at most " + size(limit) + ".";
+        refusal = say(big.map((f) => (f.name || "An image") + " is " + size(f.size, Math.ceil)).join(", ")
+          + "; an image can be at most " + size(limit, Math.floor) + ".", true);
+      } else if (refusal !== null) {
+        unsay(refusal);
+        refusal = null;
       }
       return true;
     };
@@ -9496,11 +9620,10 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
       hideMenu();
       let did = p.did;
       if (!did) {
-        status.classList.remove("err");
-        status.textContent = "Resolving @" + p.handle + "…";
+        const resolving = say("Resolving @" + p.handle + "…");
         did = await focResolveHandle(p.handle);
-        status.textContent = "";
-        if (!did) { status.classList.add("err"); status.textContent = "No account has the handle @" + p.handle; return; }
+        unsay(resolving);
+        if (!did) { say("No account has the handle @" + p.handle, true); return; }
       }
       // The text may have moved while a handle resolved: pick only into the same "@query".
       const now = mentionAt(v.state);
@@ -9548,8 +9671,8 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
       if (busy) return;
       busy = true;
       send.disabled = true;
-      status.classList.remove("err");
-      status.textContent = live.edit ? "Saving…" : "Posting…";
+      refusal = null;
+      say(live.edit ? "Saving…" : "Posting…");
       try {
         if (live.edit) {
           const res = await focEditMessage({ record: live.edit, doc: view.state.doc });
@@ -9560,12 +9683,11 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
         view.updateState(blank());
         files.length = 0;
         showFiles();
-        status.textContent = "Posted";
-        setTimeout(() => { if (status.isConnected) status.textContent = ""; }, 4000);
+        const posted = say("Posted");
+        setTimeout(() => unsay(posted), focConfig.postedMs ?? 4000);
         if (live.onPosted) live.onPosted(res);
       } catch (e) {
-        status.classList.add("err");
-        status.textContent = String((e && e.message) || e);
+        say(String((e && e.message) || e), true);
       } finally {
         busy = false;
         send.disabled = false;
@@ -9609,8 +9731,9 @@ const _16iylcvwith = function _focComposerWith() {return (function _focComposer(
       host.addEventListener("drop", () => wrap.classList.remove("fc-composer-drop"));
     }
     send.onclick = submit;
-    // The view, for a test or a tool that drives the box.
+    // The view and the image intake, for a test or a tool that drives the box.
     wrap.editorView = view;
+    wrap.addFiles = addFiles;
     if (cancel) cancel.onclick = () => close(null);
     cache.set(key, { wrap, view, opts: live, files });
     // Browsing threads would otherwise leave one live EditorView per thread
@@ -9936,6 +10059,8 @@ export default function define(runtime, observer) {
   $def("_focimagefilestest", "test_focImageFiles", ["focImageFiles"], _focimagefilestest);
   $def("_foccomposertest", "test_focComposer_images", ["focComposerCss","prosemirror","editableSchema","focPostToDoc","linkifyPastedUrl","focImageFiles","focComposerWith"], _foccomposertest);
   $def("_focmentiontest", "test_focComposer_mention", ["focComposerCss","prosemirror","editableSchema","focPostToDoc","linkifyPastedUrl","focImageFiles","focMentionMatches","focDocToPost","focConfig","focComposerWith"], _focmentiontest);
+  $def("_focpastementiontest", "test_focComposer_paste_mention", ["focComposerCss","prosemirror","editableSchema","focPostToDoc","linkifyPastedUrl","focImageFiles","renderFacets","focDocToPost","focConfig","focComposerWith"], _focpastementiontest);
+  $def("_focstatustest", "test_focComposer_status", ["focComposerCss","prosemirror","editableSchema","focPostToDoc","linkifyPastedUrl","focImageFiles","focComposerWith"], _focstatustest);
   $def("_16iylcvwith", "focComposerWith", [], _16iylcvwith);
   $def("_16iylcv", "focComposer", ["focComposerCss","prosemirror","editableSchema","currentSession","focPostMessage","focEditMessage","focPostToDoc","linkifyPastedUrl","focImageFiles","focMembers","focMentionMatches","focResolveHandle","focConfig","invalidation","focComposerWith"], _16iylcv);  
   $def("_r9yd3x", "focKeyed", [], _r9yd3x);  
@@ -19821,9 +19946,10 @@ const _1ocuwnz = function _focConfig() {return ({
   colibriApp: "https://colibri.social/app/c/did:plc:dl3d3fftr4tk3yf3xqxouus7/text/",
   pdsls: "https://pdsls.dev/at://did:plc:4gcxakknd6hxtnhf33miwsob/social.colibri.message/",
   bskyProfile: "https://bsky.app/profile/",
-  // The largest image the composer takes, in bytes: the reference PDS's default
-  // blob limit. A PDS with a lower one answers 413, which the post says plainly.
-  maxImageBytes: 5 * 1024 * 1024,
+  // The largest image the composer takes, in bytes, or null for no limit of its
+  // own. The member's PDS sets the real one and answers 413 over it, which the
+  // post says plainly; the composer cannot read that limit before an upload.
+  maxImageBytes: null,
   idbName: "foc-viewer",
   idbStore: "payload",
   idbKey: "archive-v1"
@@ -20413,45 +20539,49 @@ const _1y8vzq9 = function _focEscape() {return ((s) => String(s == null ? "" : s
   .replace(/"/g, "&quot;")
   .replace(/'/g, "&#39;"));};
 const _2ztslk = function _renderFacets(focEscape,focConfig) {return ((text, facets, offset = 0) => {
+  // The text is cut at every facet's start and end, and each piece is drawn with
+  // every feature that covers it: a handle in bold is <strong> inside its
+  // mention's link. Styles go inside, one link outside: a #mention before a
+  // #link before a #channel. A mention's link has the title the composer reads
+  // back, the whole text the facet covers, so a mention copied from a message
+  // and pasted into the box posts as a mention again.
   const enc = new window.TextEncoder();
   const dec = new window.TextDecoder();
   const bytes = enc.encode(text || "");
-  const cuts = [];
+  const spans = [];
   for (const f of facets || []) {
     if (!f.index) continue;
-    const s = f.index.byteStart - offset;
-    const e = f.index.byteEnd - offset;
-    if (!(e > 0) || !(s < bytes.length) || !(e > s)) continue;
-    cuts.push({ s: Math.max(0, s), e: Math.min(bytes.length, e), features: f.features || [] });
+    const s = Math.max(0, f.index.byteStart - offset);
+    const e = Math.min(bytes.length, f.index.byteEnd - offset);
+    if (!(e > s)) continue;
+    spans.push({ s, e, features: f.features || [] });
   }
-  cuts.sort((a, b) => a.s - b.s || b.e - a.e);
-  const wrap = (inner, features) => {
-    let out = inner;
-    for (const feat of features) {
-      const t = String(feat.$type || "");
-      if (t.endsWith("#mention") && feat.did) {
-        out = '<a class="foc-mention" target="_blank" rel="noopener" href="' + focEscape(focConfig.bskyProfile + feat.did) + '">' + out + "</a>";
-      } else if (t.endsWith("#link") && feat.uri) {
-        out = '<a class="foc-link" target="_blank" rel="noopener" href="' + focEscape(feat.uri) + '">' + out + "</a>";
-      } else if (t.endsWith("#channel") && feat.channel) {
-        out = '<a class="foc-chanref" data-foc-channel="' + focEscape(feat.channel) + '" href="#">' + out + "</a>";
-      } else if (t.endsWith("#bold")) out = "<strong>" + out + "</strong>";
-      else if (t.endsWith("#italic")) out = "<em>" + out + "</em>";
-      else if (t.endsWith("#code")) out = "<code>" + out + "</code>";
-      else if (t.endsWith("#strikethrough")) out = "<s>" + out + "</s>";
+  const STYLE = [["#code", "code"], ["#strikethrough", "s"], ["#italic", "em"], ["#bold", "strong"]];
+  const kind = (feat) => String(feat.$type || "");
+  const plain = (a, b) => focEscape(dec.decode(bytes.slice(a, b))).replace(/\n/g, "<br>");
+  const draw = (a, b) => {
+    const over = spans.filter((sp) => sp.s <= a && b <= sp.e);
+    const feats = over.flatMap((sp) => sp.features.map((feat) => ({ feat, sp })));
+    let out = plain(a, b);
+    for (const [suffix, tag] of STYLE) {
+      if (feats.some((x) => kind(x.feat).endsWith(suffix))) out = "<" + tag + ">" + out + "</" + tag + ">";
+    }
+    const mention = feats.find((x) => kind(x.feat).endsWith("#mention") && x.feat.did);
+    const link = feats.find((x) => kind(x.feat).endsWith("#link") && x.feat.uri);
+    const chan = feats.find((x) => kind(x.feat).endsWith("#channel") && x.feat.channel);
+    if (mention) {
+      out = '<a class="foc-mention" target="_blank" rel="noopener" href="' + focEscape(focConfig.bskyProfile + mention.feat.did)
+        + '" title="' + focEscape(dec.decode(bytes.slice(mention.sp.s, mention.sp.e))) + '">' + out + "</a>";
+    } else if (link) {
+      out = '<a class="foc-link" target="_blank" rel="noopener" href="' + focEscape(link.feat.uri) + '">' + out + "</a>";
+    } else if (chan) {
+      out = '<a class="foc-chanref" data-foc-channel="' + focEscape(chan.feat.channel) + '" href="#">' + out + "</a>";
     }
     return out;
   };
-  const plain = (a, b) => focEscape(dec.decode(bytes.slice(a, b))).replace(/\n/g, "<br>");
-  let pos = 0;
+  const cuts = [...new Set([0, bytes.length, ...spans.flatMap((sp) => [sp.s, sp.e])])].sort((a, b) => a - b);
   let html = "";
-  for (const c of cuts) {
-    if (c.s < pos) continue;
-    html += plain(pos, c.s);
-    html += wrap(plain(c.s, c.e), c.features);
-    pos = c.e;
-  }
-  html += plain(pos, bytes.length);
+  for (let i = 0; i + 1 < cuts.length; i++) html += draw(cuts[i], cuts[i + 1]);
   return html;
 });};
 const _aaqg0h = function _renderBody(parseByline,renderFacets,bodyText) {return ((record) => {
@@ -21489,6 +21619,40 @@ const _focmentiondoctest = function _test_focDocToPost_mention(focDocToPost,focC
   if (edKinds !== "bold::10-15,mention:did:plc:lark:10-20") throw new Error("edited mention: " + edKinds);
   return "mention link -> #mention facet while its text is the handle; byline keeps the author";
 };
+const _focrenderfacetstest = function _test_renderFacets(renderFacets,focConfig) {
+  // Read as HTML: a handle in bold is still a link to the profile, a facet that
+  // starts inside another cuts it, and a mention's link carries its text as title.
+  const enc = new TextEncoder();
+  const b = (s) => enc.encode(s).length;
+  const F = (s, e, kind, extra = {}) => ({ index: { byteStart: s, byteEnd: e }, features: [{ $type: "social.colibri.richtext.facet#" + kind, ...extra }] });
+  const read = (html) => { const d = document.createElement("div"); d.innerHTML = html; return d; };
+  const profile = focConfig.bskyProfile;
+  // The composer writes a bold handle's #bold before its #mention, over the same bytes.
+  const same = read(renderFacets("@lark.test hi", [F(0, 10, "bold"), F(0, 10, "mention", { did: "did:plc:lark" })]));
+  const a = same.querySelector("a.foc-mention");
+  if (!a) throw new Error("bold mention has no link: " + same.innerHTML);
+  if (a.getAttribute("href") !== profile + "did:plc:lark" || a.title !== "@lark.test") throw new Error("bold mention link: " + same.innerHTML);
+  if (!a.querySelector("strong") || a.querySelector("strong").textContent !== "@lark.test") throw new Error("bold mention not bold: " + same.innerHTML);
+  if (same.textContent !== "@lark.test hi") throw new Error("text: " + same.textContent);
+  // Overlaps that start inside: bold "hi \u{1F600} @la" over the mention "@lark.test", italic over "test and".
+  const text = "hi \u{1F600} @lark.test and <x> see\nsite";
+  const at = b("hi \u{1F600} ");
+  const html = renderFacets(text, [F(0, at + 3, "bold"), F(at, at + 10, "mention", { did: "did:plc:lark" }),
+    F(at + 6, at + 14, "italic"), F(b(text) - 4, b(text), "link", { uri: "https://example.com/?a=1&b=2" })]);
+  const d = read(html);
+  const join = (sel) => [...d.querySelectorAll(sel)].map((e) => e.textContent).join("|");
+  if (join("a.foc-mention") !== "@la|rk.|test") throw new Error("mention pieces: " + join("a.foc-mention") + " in " + html);
+  if ([...d.querySelectorAll("a.foc-mention")].some((e) => e.title !== "@lark.test" || e.getAttribute("href") !== profile + "did:plc:lark")) throw new Error("mention piece attrs: " + html);
+  if (join("strong") !== "hi \u{1F600} |@la") throw new Error("bold: " + join("strong"));
+  if (join("em") !== "test| and") throw new Error("italic: " + join("em"));
+  if (join("a.foc-link") !== "site" || d.querySelector("a.foc-link").getAttribute("href") !== "https://example.com/?a=1&b=2") throw new Error("link: " + html);
+  if (d.textContent !== text.replace("\n", "")) throw new Error("text: " + d.textContent);
+  if (!d.querySelector("br")) throw new Error("no <br>");
+  // An offset (a bridged byline's bytes) moves every facet; one wholly before the text is left out.
+  const off = read(renderFacets("@lark.test", [F(0, 5, "bold"), F(5, 15, "mention", { did: "did:plc:lark" })], 5));
+  if (off.querySelector("strong") || !off.querySelector("a.foc-mention") || off.textContent !== "@lark.test") throw new Error("offset: " + off.innerHTML);
+  return "every feature drawn on each piece; mention links titled with their text";
+};
 const _focmemberstest = async function _test_focMembers(focConfig,focMembersWith) {
   // The member records' subjects, with handles from their profiles; one with no
   // usable handle is left out, and the list is read once.
@@ -21747,6 +21911,7 @@ export default function define(runtime, observer) {
   $def("_focmemberstest", "test_focMembers", ["focConfig","focMembersWith"], _focmemberstest);
   $def("_foceditmentiontest", "test_focEditMessage_mention", ["focDocToPost","focConfig","focEditMessageWith"], _foceditmentiontest);
   $def("_focmentiondoctest", "test_focDocToPost_mention", ["focDocToPost","focConfig","parseByline"], _focmentiondoctest);
+  $def("_focrenderfacetstest", "test_renderFacets", ["renderFacets","focConfig"], _focrenderfacetstest);
   return main;
 }</script><!--/-->
 
