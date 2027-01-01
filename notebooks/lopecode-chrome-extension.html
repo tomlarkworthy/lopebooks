@@ -3966,6 +3966,110 @@ const _tb_agentTools = function _agentTools(plugins, act, invalidation){
     { script: { type: "string" } }, ["script"], async ({ script }) => act.text(((r) => r === undefined ? "undefined" : r.length > 12000 ? `${r.slice(0, 12000)}… cut` : r)(JSON.stringify(await (await act.tab()).evaluate(`(async () => {${script}\n})()`)))));
   return "read_page, go_to, click, type_text, run_script";
 };
+const _tb_notebookToolList = function _notebookToolList(){
+  const text = { type: "string" }, module = { type: "string", description: "The module, such as @tomlarkworthy/chrome-driver" };
+  // [action, changes nothing, description, properties, required]
+  return [
+    ["list-cells", true, "The cells of a module of the panel's own notebook, with their source.", { module, maxDefinitionLength: { type: "integer", description: "Characters of each source, 2000 if left out, 0 for all" } }, ["module"]],
+    ["list-variables", true, "The names defined in a module.", { module }, ["module"]],
+    ["get-variable", true, "The current value of a variable.", { name: text, module }, ["name", "module"]],
+    ["export-module", true, "The whole source of a module.", { module }, ["module"]],
+    ["define-cell", false, "Adds a cell, or replaces the one of the same name. The source is Observable JavaScript, such as x = 1 + 1. A cell that calls plugins.add(\"mcp-tools\", ...) gives you a new tool.", { source: text, module }, ["source", "module"]],
+    ["update-cell", false, "Replaces the source of the cell with this pid or name.", { source: text, pid: text, name: text, module }, ["source", "module"]],
+    ["delete-cell", false, "Deletes the cell with this pid or name.", { pid: text, name: text, module }, ["module"]],
+    ["define-variable", false, "Defines a variable from the source of a JavaScript function, with the names of its inputs.", { name: text, definition: text, inputs: { type: "array", items: text }, module }, ["name", "definition", "module"]],
+    ["delete-variable", false, "Deletes a variable.", { name: text, module }, ["name", "module"]],
+    ["create-module", false, "Makes an empty module.", { name: text }, ["name"]],
+    ["delete-module", false, "Deletes a module.", { name: text }, ["name"]],
+    ["run-tests", false, "Runs the test_ cells. Give filter for those whose name or module has that text.", { filter: text, timeout: { type: "integer", description: "Milliseconds for one test, 30000 at most" } }, []],
+    ["eval", false, "Runs JavaScript in the panel's notebook, not in the web page, and answers with its value.", { code: text }, ["code"]]
+  ];
+};
+const _tb_createNotebookTool = function _createNotebookTool(){return(
+(command, rt = globalThis.__ojs_runtime) => {
+  // Chrome stops frames for a window it does not draw (covered, another Space), so the notebook must not wait for one to apply a change.
+  if (rt && !rt.__noFrameTick && typeof rt._computeNow === "function") {
+    rt.__noFrameTick = true;
+    rt._computeSoon = function () { return Promise.resolve().then(() => this._disposed ? undefined : this._computeNow()); };
+  }
+  return async (action, args = {}) => {
+  const params = action === "run-tests" ? { ...args, timeout: Math.min(args.timeout || 30000, 30000) } : args;
+  const { ok, result, error } = await command({ action, params });
+  // Apply the change now, without a frame: Chrome stops frames for a window it does not draw (covered, another Space).
+  if (rt?._computeNow) {
+    let quiet = 0;
+    for (let i = 0; i < 20 && quiet < 2; i++) {
+      await rt._computeNow();
+      for (let j = 0; j < 4; j++) await Promise.resolve();
+      quiet = rt._updates?.size || rt._dirty?.size || rt._precomputes?.length ? 0 : quiet + 1;
+    }
+  }
+  const s = ok ? JSON.stringify(result) ?? "done" : String(error);
+  return { content: [{ type: "text", text: s.length > 200000 ? `${s.slice(0, 200000)}… cut` : s }], ...(!ok && { isError: true }) };
+  };
+}
+)};
+const _tb_notebookTools = function _notebookTools(plugins, createNotebookTool, notebookToolList, cc_command_handlers, invalidation){
+  const run = createNotebookTool(cc_command_handlers);
+  for (const [action, readOnlyHint, description, properties, required] of notebookToolList) {
+    plugins.add("mcp-tools", [`notebook_${action.replaceAll("-", "_")}`, {
+      description: `${description} The person must first switch on "Let your AI change this panel". Changes are lost when the panel closes or the switch goes off.`,
+      inputSchema: { type: "object", properties, required }, annotations: { readOnlyHint }, handler: (args) => run(action, args)
+    }], { invalidation });
+  }
+  return notebookToolList.map(([a]) => a).join(", ");
+};
+const _tb_t6 = async function _test_a_notebook_tool_runs_a_command(createNotebookTool){
+  const order = [], sent = [], rt = { calls: 0, _compute: () => new Promise(() => {}), _computeNow: () => (++rt.calls, Promise.resolve().then(() => order.push("computed"))) };
+  const run = createNotebookTool(async (c) => { sent.push(c); return c.action === "eval" ? { ok: false, error: "boom" } : { ok: true, result: { a: 1 } }; }, rt);
+  const good = await run("get-variable", { name: "x", module: "m" });
+  order.push("answered");
+  const bad = await run("eval", { code: "x" });
+  await run("run-tests", { timeout: 999999 });
+  if (good.isError || good.content[0].text !== '{"a":1}') throw new Error(JSON.stringify(good));
+  if (!bad.isError || bad.content[0].text !== "boom") throw new Error(JSON.stringify(bad));
+  if (sent[0].action !== "get-variable" || sent[0].params.name !== "x") throw new Error(JSON.stringify(sent[0]));
+  if (sent[2].params.timeout !== 30000) throw new Error("the time was not capped");
+  if (rt.calls < 2 || order.indexOf("computed") > order.indexOf("answered")) throw new Error("did not apply the change before answering, without a frame: " + JSON.stringify(order));
+  return "a command, an error, a capped time";
+};
+const _tb_t8 = async function _test_redefine_and_delete_match_the_tool_list(createNotebookTool, cc_command_handlers, plugins){
+  const run = createNotebookTool(cc_command_handlers), tag = "t" + Math.random().toString(36).slice(2), module = "@test/remote-" + tag, cell = "tool_" + tag, toolName = "remote_" + tag;
+  const source = (v) => `${cell} = globalThis.__testPlugins?.add("mcp-tools", ["${toolName}", { description: "${v}", inputSchema: { type: "object" }, handler: async () => ({ content: [{ type: "text", text: "${v}" }] }) }], { invalidation })`;
+  const found = async () => { const g = plugins.get("mcp-tools"), list = await (await g.next()).value, entries = list.filter(([n]) => n === toolName); g.return?.(); return entries; };
+  const call = async (action, args) => { const r = await run(action, args); if (r.isError) throw new Error(action + ": " + r.content[0].text); return r.content[0].text; };
+  globalThis.__testPlugins = plugins;
+  await call("create-module", { name: module });
+  try {
+    await call("define-cell", { module, source: source("A") });
+    const afterDefine = await found();
+    if (afterDefine.length !== 1 || (await afterDefine[0][1].handler({})).content[0].text !== "A") throw new Error("not after define: " + afterDefine.length);
+    await call("define-cell", { module, source: source("B") });
+    const afterRedefine = await found();
+    if (afterRedefine.length !== 1 || (await afterRedefine[0][1].handler({})).content[0].text !== "B") throw new Error("not after redefine: " + afterRedefine.length);
+    await call("define-cell", { module, source: `${cell} = 1` });
+    if ((await found()).length) throw new Error("kept after the cell stopped adding it");
+    await call("define-cell", { module, source: source("A") });
+    await call("delete-cell", { module, name: cell });
+    if ((await found()).length) throw new Error("kept after delete");
+  } finally { try { await call("delete-module", { name: module }); } catch {} delete globalThis.__testPlugins; }
+  return "define, redefine, delete: the tool list follows the cells";
+};
+const _tb_t7 = async function _test_the_notebook_tools_change_this_notebook(createNotebookTool, notebookToolList, cc_command_handlers){
+  const run = createNotebookTool(cc_command_handlers), name = "@test/remote-" + Math.random().toString(36).slice(2);
+  const call = async (action, args) => { const r = await run(action, args); if (r.isError) throw new Error(action + ": " + r.content[0].text); return r.content[0].text; };
+  await call("create-module", { name });
+  try {
+    await call("define-cell", { module: name, source: "answer = 6 * 7" });
+    const cells = await call("list-cells", { module: name });
+    if (!cells.includes('"answer"')) throw new Error(cells);
+    await call("delete-cell", { module: name, name: "answer" });
+    const after = await call("list-cells", { module: name });
+    if (after.includes('"answer"')) throw new Error(after);
+  } finally { await call("delete-module", { name }); }
+  if (notebookToolList.length !== 13) throw new Error(String(notebookToolList.length));
+  return "defined, listed and deleted a cell";
+};
 const _tb_t5 = async function _test_an_action_answers_with_what_is_new(createAct){
   const pages = ["Shop\n[1] button \"Add\"\nAdded", "Shop\n[1] button \"Add\"\nAdded\nAdded", "Shop\n[1] button \"Add\"\nAdded\nAdded"];
   const act = createAct({ current: async () => ({ evaluate: async () => {}, snapshot: async () => pages.shift() }) });
@@ -4035,6 +4139,12 @@ export default function define(runtime, observer) {
   $def("_tb_act", "act", ["createAct","tabs"], _tb_act);  
   $def("_tb_createAct", "createAct", [], _tb_createAct);  
   $def("_tb_agentTools", "agentTools", ["plugins","act","invalidation"], _tb_agentTools);  
+  $def("_tb_notebookToolList", "notebookToolList", [], _tb_notebookToolList);
+  $def("_tb_createNotebookTool", "createNotebookTool", [], _tb_createNotebookTool);
+  $def("_tb_notebookTools", "notebookTools", ["plugins","createNotebookTool","notebookToolList","cc_command_handlers","invalidation"], _tb_notebookTools);
+  $def("_tb_t6", "test_a_notebook_tool_runs_a_command", ["createNotebookTool"], _tb_t6);
+  $def("_tb_t7", "test_the_notebook_tools_change_this_notebook", ["createNotebookTool","notebookToolList","cc_command_handlers"], _tb_t7);
+  $def("_tb_t8", "test_redefine_and_delete_match_the_tool_list", ["createNotebookTool","cc_command_handlers","plugins"], _tb_t8);
   $def("_tb_testsTitle", "testsTitle", ["md"], _tb_testsTitle);  
   $def("_tb_t1", "test_evaluate_sends_source_and_arguments", ["createTabs"], _tb_t1);  
   $def("_tb_t2", "test_a_page_error_is_thrown_here", ["createTabs"], _tb_t2);  
@@ -4042,7 +4152,8 @@ export default function define(runtime, observer) {
   $def("_tb_t4", "test_waitFor_goes_on_after_a_navigation", ["createTabs"], _tb_t4);  
   $def("_tb_t5", "test_an_action_answers_with_what_is_new", ["createAct"], _tb_t5);  
   main.define("module @tomlarkworthy/claude-code-pairing", async () => runtime.module((await import("/@tomlarkworthy/claude-code-pairing.js?v=4")).default));  
-  main.define("cc_status", ["module @tomlarkworthy/claude-code-pairing", "@variable"], (_, v) => v.import("cc_status", _));  
+  main.define("cc_status", ["module @tomlarkworthy/claude-code-pairing", "@variable"], (_, v) => v.import("cc_status", _));
+  main.define("cc_command_handlers", ["module @tomlarkworthy/claude-code-pairing", "@variable"], (_, v) => v.import("cc_command_handlers", _));  
   main.define("module @tomlarkworthy/plugin-registry", async () => runtime.module((await import("/@tomlarkworthy/plugin-registry.js?v=4")).default));  
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));  
   return main;
@@ -4108,7 +4219,8 @@ md`## What your AI can do
 - It can use only the tabs you allow, each only on the site it showed then. To allow another tab or site, go to it and press the disk button, or **Allow this tab** in the panel.
 - You can go to another tab while it works. Do not minimise the window: Chrome then stops drawing the page.
 - **Stop**, or closing the panel, ends its access. It does not undo what was done, and code already started in the page can run until you reload it.
-- What it reads goes through cloudbrain.social to the company that runs your AI. **Sign out** in the panel cuts that connection.`
+- What it reads goes through cloudbrain.social to the company that runs your AI. **Sign out** in the panel cuts that connection.
+- With **Let your AI change this panel** ticked, your AI can run code in the panel's notebook and change its tools. Text on a web page could try to talk it into that, so leave it off until you need it. Each change shows in the log. Untick it to reload the notebook and drop the changes. The allowed tabs, the allowed commands and your sign-in stay as they are.`
 )};
 const _ce_how = function _howItWorks(md, linkTo){return(
 md`## How it works
@@ -4157,6 +4269,8 @@ Turn on **Edit mode** in the ☰ menu, edit a cell, and download the extension a
 | Change the panel | \`panelPage\` and \`panel\` |
 | Allow or forbid a command | \`allowedCommands\` |
 | Use your own server | \`brain\` |
+
+Your AI can make changes of the first two rows too, when you tick **Let your AI change this panel**.
 
 In the panel, a change to the first two rows works at once, but the panel does not save it: download before you close it. The other rows need the new zip.`
 )};
@@ -4247,6 +4361,13 @@ const _ce_check = function _checkCommand(allowedCommands, originOf){return(
   return { ...params, expression: `if (${[...origins].map((o) => `location.origin !== ${JSON.stringify(o)}`).join(" && ")}) throw "site changed";\n${params.expression}` };
 }
 )};
+const _ce_gate = function _gateNotebook(){return(
+(allowed, message) => {
+  const name = String(message?.params?.name ?? "");
+  if (allowed || message?.method !== "tools/call" || !name.startsWith("notebook_")) return null;
+  return { jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: 'This is switched off. Ask the person to tick "Let your AI change this panel" in the Lopecode Chrome Driver panel.' }], isError: true } };
+}
+)};
 const _ce_panelTitle = function _panelTitle(md){return(
 md`### The panel
 
@@ -4268,6 +4389,7 @@ iframe{flex:1;border:0;width:100%;min-height:0}
 <header>
   <div class="row"><span class="dot" id="dot"></span><span id="state" role="status"></span><button id="show" hidden>Show it</button><button id="allow">Allow this tab</button><button id="stop">Stop</button></div>
   <div class="row"><span class="dot" id="aiDot"></span><span id="ai" role="status"></span><button id="aiButton" hidden></button></div>
+  <label class="row"><input type="checkbox" id="change" autocomplete="off">Let your AI change this panel (it can run code here)</label>
   <p id="error" role="alert"></p>
   <details><summary>Log</summary><div id="log"></div></details>
 </header>
@@ -4275,9 +4397,9 @@ iframe{flex:1;border:0;width:100%;min-height:0}
 `
 )};
 const _ce_panel = function _panel(){return(
-async (chrome, { brain, checkCommand, originOf, createConnection }) => {
+async (chrome, { brain, checkCommand, originOf, createConnection, gateNotebook }) => {
   const $ = (id) => document.getElementById(id);
-  const frame = $("notebook");
+  let frame = $("notebook");
   const windowId = (await chrome.windows.getCurrent()).id;
   const grants = new Map(); // tabId -> Set of origins
   let workTab; // the allowed tab that was in front last: the AI works there, also when another tab covers it
@@ -4357,9 +4479,13 @@ async (chrome, { brain, checkCommand, originOf, createConnection }) => {
   // ---- messages to and from the notebook ----
   const tell = (message) => frame.contentWindow?.postMessage(message, "*"); // a sandboxed page has no origin to name
   const answers = new Map(); // id of a message from the AI -> resolve
-  let toolsReady;
-  const ready = new Promise((ok) => { toolsReady = ok; });
+  let toolsReady, ready;
+  const awaitTools = () => { ready = new Promise((ok) => { toolsReady = ok; }); };
+  awaitTools();
   const askNotebook = async (message) => {
+    const refused = gateNotebook($("change").checked, message);
+    if (refused) { log(`${message.params.name}: switched off`, true); return refused; }
+    if (String(message.params?.name).startsWith("notebook_")) log(`${message.params.name} ${JSON.stringify(message.params.arguments ?? {})}`);
     await ready;
     return new Promise((resolve) => { answers.set(message.id, resolve); tell({ chromeDriver: "mcp", message }); });
   };
@@ -4449,6 +4575,20 @@ async (chrome, { brain, checkCommand, originOf, createConnection }) => {
   const layout = "#view=S100(@tomlarkworthy/lopecode-chrome-extension,@tomlarkworthy/chrome-driver,@tomlarkworthy/mcp-bridge,@tomlarkworthy/claude-code-pairing)";
   const { hash = layout, [clickKey]: click } = await chrome.storage.session.get(["hash", clickKey]);
   frame.src = `notebook.html${hash}`;
+  // Off throws the notebook away, and with it whatever the AI changed in it.
+  $("change").onchange = async () => {
+    const on = $("change").checked;
+    log(on ? "your AI may change this panel" : "your AI may not change this panel: reloaded");
+    if (on) return;
+    for (const [id, resolve] of answers) resolve({ jsonrpc: "2.0", id, error: { code: -32000, message: "the panel was reloaded" } });
+    answers.clear();
+    awaitTools();
+    await chrome.storage.session.remove("hash");
+    const fresh = frame.cloneNode();
+    fresh.src = `notebook.html${layout}`;
+    frame.replaceWith(fresh);
+    frame = fresh;
+  };
   await takeClick(click);
   draw();
   connection.connect();
@@ -4562,7 +4702,7 @@ md`### The zip
 
 \`extensionFiles\` has the text files. \`buildZip\` adds the icon, drawn from Lopecode's disk, and \`notebook.html\`, a copy of this page as it is now. That copy leaves out a pairing token and what is on screen.`
 )};
-const _ce_files = function _extensionFiles(manifest, worker, panelPage, panel, brain, allowedCommands, originOf, checkCommand, createConnection){return(
+const _ce_files = function _extensionFiles(manifest, worker, panelPage, panel, brain, allowedCommands, originOf, checkCommand, createConnection, gateNotebook){return(
 {
   "manifest.json": JSON.stringify(manifest, null, 2),
   "sw.js": `(${worker})(chrome);\n`,
@@ -4571,7 +4711,8 @@ const _ce_files = function _extensionFiles(manifest, worker, panelPage, panel, b
 const originOf = ${originOf};
 const checkCommand = ${checkCommand};
 const createConnection = ${createConnection};
-(${panel})(chrome, { brain: ${JSON.stringify(brain)}, checkCommand, originOf, createConnection });
+const gateNotebook = ${gateNotebook};
+(${panel})(chrome, { brain: ${JSON.stringify(brain)}, checkCommand, originOf, createConnection, gateNotebook });
 `
 }
 )};
@@ -4669,6 +4810,13 @@ const _ce_t6 = function _test_the_notebook_runs_no_code_from_the_web(extensionFi
   }
   return csp;
 };
+const _ce_t7 = function _test_the_panel_changes_only_when_switched_on(gateNotebook){
+  const call = (name) => ({ id: 4, method: "tools/call", params: { name } });
+  const no = gateNotebook(false, call("notebook_eval"));
+  if (!no?.result.isError || no.id !== 4) throw new Error("passed while off");
+  if (gateNotebook(true, call("notebook_eval")) || gateNotebook(false, call("read_page")) || gateNotebook(false, { id: 1, method: "tools/list" })) throw new Error("refused");
+  return "off refuses, on passes";
+};
 const _ce_connectionRig = function _connectionRig(createConnection){return(
 () => {
   // a server and a Chrome in memory: sockets, states and token calls are recorded
@@ -4740,13 +4888,14 @@ export default function define(runtime, observer) {
   $def("_ce_commands", "allowedCommands", [], _ce_commands);  
   $def("_ce_originOf", "originOf", [], _ce_originOf);  
   $def("_ce_check", "checkCommand", ["allowedCommands","originOf"], _ce_check);  
+  $def("_ce_gate", "gateNotebook", [], _ce_gate);
   $def("_ce_panelTitle", "panelTitle", ["md"], _ce_panelTitle);  
   $def("_ce_panelPage", "panelPage", [], _ce_panelPage);  
   $def("_ce_panel", "panel", [], _ce_panel);  
   $def("_ce_connectionTitle", "connectionTitle", ["md"], _ce_connectionTitle);  
   $def("_ce_connection", "createConnection", [], _ce_connection);  
   $def("_ce_buildTitle", "buildTitle", ["md"], _ce_buildTitle);  
-  $def("_ce_files", "extensionFiles", ["manifest","worker","panelPage","panel","brain","allowedCommands","originOf","checkCommand","createConnection"], _ce_files);  
+  $def("_ce_files", "extensionFiles", ["manifest","worker","panelPage","panel","brain","allowedCommands","originOf","checkCommand","createConnection","gateNotebook"], _ce_files);  
   $def("_ce_icon", "iconSvg", ["disk_svg_markup"], _ce_icon);  
   $def("_ce_iconShown", "icon", ["htl","iconSvg"], _ce_iconShown);  
   $def("_ce_png", "iconPng", ["iconSvg"], _ce_png);  
@@ -4759,6 +4908,7 @@ export default function define(runtime, observer) {
   $def("_ce_t2", "test_code_does_not_run_on_another_site", ["checkCommand"], _ce_t2);  
   $def("_ce_t3", "test_the_files_are_whole", ["extensionFiles","brain"], _ce_t3);  
   $def("_ce_t6", "test_the_notebook_runs_no_code_from_the_web", ["extensionFiles"], _ce_t6);  
+  $def("_ce_t7", "test_the_panel_changes_only_when_switched_on", ["gateNotebook"], _ce_t7);
   $def("_ce_connectionRig", "connectionRig", ["createConnection"], _ce_connectionRig);  
   $def("_ce_t4", "test_a_request_is_answered_with_its_id", ["connectionRig"], _ce_t4);  
   $def("_ce_t5", "test_what_each_close_code_does", ["connectionRig"], _ce_t5);  
